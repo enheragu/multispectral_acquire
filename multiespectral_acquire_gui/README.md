@@ -83,6 +83,6 @@ Main requirements: `flask`, `flask-socketio`, `opencv-python`, `numpy`, `pyyaml`
 |--------|-------------|
 | `multiespectral_control.py` | Flask and Socket.IO server: page, recording routes (`/start`, `/stop`, `/toggle`), MJPEG streams |
 | `multiespectral_ros_ac.py` | ROS 2 node between the GUI and ROS: publishes and follows `recording_enabled`, reads `recording_status`, subscribes to the image topics |
-| `multiespectral_dummy_ac.py` | stand-in without ROS, used when `rclpy` cannot be imported (host and port from `FLASK_HOST`, `FLASK_PORT`) |
+| `multiespectral_dummy_ac.py` | stand-in without ROS, used when the ROS 2 node cannot be imported (`rclpy`, `cv_bridge` or the `multiespectral_acquire` messages missing; host and port from `FLASK_HOST`, `FLASK_PORT`) |
 | `FreqCounter.py` | rate measurement of a topic |
 | `templates/`, `static/` | HTML templates and CSS/JS of the page |

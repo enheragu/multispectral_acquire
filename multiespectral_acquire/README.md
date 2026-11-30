@@ -37,7 +37,7 @@ A wall timer in `camera_handler_node.cpp` grabs one frame per period of `output_
 | `use_ptp` | `true` | `false` forces software calibration ([timestamp synchronization](#timestamp-synchronization)) |
 | `dataset_name` | time tag | session name, copied into the metadata |
 
-The FLIR runs in software-trigger mode (`TriggerMode` On, source Software): each grab triggers one exposure, and the camera keeps only the newest frame in its stream buffer. The Basler driver also sends a software trigger before each grab, but it does not put the camera in trigger mode. It registers no pylon configuration, so the default one that pylon applies at `Open()` (`CAcquireContinuousConfiguration`) leaves the triggers off, and `setAsMaster()`, which holds the trigger settings, returns before applying them. The Basler therefore free-runs, and each grab returns its newest frame (`GrabStrategy_LatestImageOnly`).
+The FLIR runs in software-trigger mode (`TriggerMode` On, source Software): each grab triggers one exposure, and the camera keeps only the newest frame in its stream buffer. The Basler driver also sends a software trigger before each grab, but it does not put the camera in trigger mode. It registers no pylon configuration, so the default one that pylon applies at `Open()` (`CAcquireContinuousConfiguration`) leaves the triggers off, and `setAsMaster()`, which holds the trigger settings, is never called (it also returns before applying them). The Basler therefore free-runs, and each grab returns its newest frame (`GrabStrategy_LatestImageOnly`).
 
 The Basler runs continuous auto exposure (capped at 200 ms) and auto gain. Its streaming packets are fixed at 1500 bytes, because a jumbo size left in the camera's flash would be dropped by a switch without jumbo frames. An inter-packet delay of 4500 ticks (about 36 µs) spreads each frame over about 60 ms, so it does not burst through the switch together with the FLIR stream.
 
@@ -97,7 +97,7 @@ The camera GUI and the web manager read the `_sync` topics, for example `visible
 
 ### Camera crash recovery
 
-Both camera nodes respawn (visible after 15 s, LWIR after 10 s). On open, each driver sets the GigE Vision heartbeat timeout, so the camera releases the control channel of a dead process before the new one connects. The Basler uses 10 s, below its 15 s respawn delay; 3 s was too short at boot under high CPU load and the camera dropped the channel. The FLIR uses 3 s and also re-enables its heartbeat.
+Both camera nodes respawn (visible after 15 s, LWIR after 10 s). On open, each driver sets the GigE Vision heartbeat timeout, so the camera releases the control channel of a dead process before the new one connects. The Basler uses 10 s, below its 15 s respawn delay; a shorter timeout lets the camera drop the channel at boot under high CPU load. The FLIR uses 3 s and also re-enables its heartbeat.
 
 The visible node numbers its frames from `0000000` again after a respawn, so the new files can overwrite older ones of the same session.
 
@@ -167,9 +167,9 @@ The Python handler applies the same corrections when its `clock_offset_topic` an
 `capture_sync.launch.py calibration_mode:=true` (with `session_prefix:=calib_`) records data for the LiDAR–camera calibration. `hitos_sync.service` sets both from `/tmp/hitos_mode.env` ([capture modes in `hitos_setup`](https://github.com/enheragu/hitos_setup#capture-modes)). Compared with normal mode:
 
 - The crop nodes are not launched, and the LiDAR store handlers read the uncropped `ouster/<stream>_sync` topics (reliable, depth 40).
-- The sync handlers (LWIR, GNSS, odometry, DHT22) also store the messages received between two triggers, named `<previous frame>_<n>`; the LWIR at most one every 0.5 s (`store_max_hz` = 2.0). For the LiDAR, `ouster_sync_node` publishes those frames with the same limit and the store handlers write them. The visible camera stores every frame at its trigger rate.
+- The sync handlers (LWIR, GNSS, odometry, DHT22) also store the messages received between two triggers, named `<previous frame>_<n>`. The LWIR stores at most one every 0.5 s after the previous stored frame, the matched one included (`store_max_hz` = 2.0): one per interval at a 1 Hz trigger, none above 2 Hz. For the LiDAR, `ouster_sync_node` publishes those frames with the same limit and the store handlers write them. `<n>` counts every message received, so the stored numbers have gaps. The visible camera stores every frame at its trigger rate.
 - Images are stored as `.npy` (`np.save`, with dtype and shape in the file header; the YAML file records the encoding and the size), so the Pi does no PNG encoding.
-- The sensors keep their full rate, so the matching is the same as in normal mode.
+- The LiDAR and the LWIR keep their full rate and the visible camera runs at the calibration rate; the matching works as in normal mode.
 
 `multiespectral_launch.py` has no calibration mode.
 
@@ -185,7 +185,7 @@ The Python handler applies the same corrections when its `clock_offset_topic` an
 | `multiespectral_buffer_handlers.launch.py` | included | buffer compositor and `ouster_sync_node` |
 | `multiespectral_lidar_crop.launch.py` | included | point cloud crop and three image crops |
 
-`cameras_only.launch.py` and `multiespectral_buffer_handlers.launch.py` give their processes the Fast DDS profile `config/fastdds_shm_profile.xml` of `hitos_setup`, so `hitos_setup` must be installed in the same workspace.
+`cameras_only.launch.py` and `multiespectral_buffer_handlers.launch.py` give their processes the Fast DDS profile `config/fastdds_shm_profile.xml` of `hitos_setup`, so `hitos_setup` must be installed in the same workspace. The profile currently keeps the default transports, but the path is still required.
 
 ### Key arguments
 

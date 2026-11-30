@@ -15,7 +15,7 @@ ROS 2 packages for the synchronized multi-sensor capture of HITOS (this is the `
 | **What** | Synchronized capture of cameras, LiDAR, GNSS, odometry and temperature on HITOS → one dataset folder per session |
 | **Run** | systemd on HITOS (`hitos_cameras` + `hitos_sync`); manual: `ros2 launch multiespectral_acquire multiespectral_launch.py session_folder:=<name>` |
 | **Record** | `/Multiespectral/recording_enabled` (`std_msgs/Bool`), or the [camera GUI](#camera-gui) |
-| **Output** | `<dataset_output_path>/{mult,calib}_<session>/`: one folder per sensor + `tf_static.yaml` + `ouster_metadata.json` ([layout](#output-structure)) |
+| **Output** | `<dataset_output_path>/{mult,calib}_<session>/` under systemd (the manual launch writes `mult_/<session>`, see [quick start](#quick-start)): one folder per sensor + `tf_static.yaml` + `ouster_metadata.json` ([layout](#output-structure)) |
 | **On HITOS** | hardware, network, power and units → [`hitos_setup`](https://github.com/enheragu/hitos_setup) |
 
 ## Contents
@@ -205,8 +205,8 @@ Every folder names its files after the visible frame they belong to (`0000123.pn
 
 | Dependency | Required by | Notes |
 |------------|-------------|-------|
-| [Pylon SDK](https://www.baslerweb.com/en/software/pylon/) | `basler_camera_handler` | proprietary, install by hand |
-| [Spinnaker SDK](https://www.flir.com/products/spinnaker-sdk/) | `flir_camera_handler` | proprietary, install by hand; `SPINNAKER_GENTL64_CTI` must point to `Spinnaker_GenTL.cti` |
+| [Pylon SDK](https://www.baslerweb.com/en/software/pylon/) | building `multiespectral_acquire` (used by `basler_camera_handler`) | proprietary, install by hand |
+| [Spinnaker SDK](https://www.flir.com/products/spinnaker-sdk/) | building `multiespectral_acquire` (used by `flir_camera_handler`) | proprietary, install by hand; `SPINNAKER_GENTL64_CTI` must point to `Spinnaker_GenTL.cti` |
 | OpenCV, `cv_bridge`, `image_transport`, `camera_info_manager`, yaml-cpp | C++ nodes | `apt install libopencv-dev` for OpenCV |
 | [`hitos_setup`](https://github.com/enheragu/hitos_setup) | launch files | they read its Fast DDS profile by path; not declared in `package.xml`, which would make the dependency circular |
 | `temperature_driver` | `buffer_dht22` | message type `TemperatureHumidity` |

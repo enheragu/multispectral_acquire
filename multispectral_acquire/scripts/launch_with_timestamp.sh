@@ -5,7 +5,8 @@
 #
 # The extra arguments go to roslaunch (e.g. dataset_output_path:=/data/x).
 # Session folder: <dataset_output_path>/<prefix>_<dd-mm-YYYY_HHhMMm>, prefix
-# mult (multispectral_launch.launch) or pr (fisheye_launch.launch).
+# mult (multispectral_launch.launch), calib (the same with
+# calibration_mode:=true, see the launch file) or pr (fisheye_launch.launch).
 #
 # - Never an existing folder: a restart within the same minute would write into
 #   the previous session and overwrite its frames, so _2, _3, ... is appended.
@@ -28,6 +29,22 @@ case "${1:-}" in
 esac
 RIG=$1
 shift
+
+# calibration_mode:=true -> calib_ folder (the launch file names it the same way)
+for arg in "$@"; do
+    case "$arg" in
+        calibration_mode:=*)
+            case "$(echo "${arg#calibration_mode:=}" | tr '[:upper:]' '[:lower:]')" in
+                true|1)
+                    if [ "$RIG" != multispectral ]; then
+                        echo "calibration_mode exists for the multispectral rig only" >&2; exit 2
+                    fi
+                    PREFIX=calib ;;
+                false|0) ;;
+                *) echo "calibration_mode must be true or false: $arg" >&2; exit 2 ;;
+            esac ;;
+    esac
+done
 
 SESSION_FOLDER=$(date +'%d-%m-%Y_%Hh%Mm')
 

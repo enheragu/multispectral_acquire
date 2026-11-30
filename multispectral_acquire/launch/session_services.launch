@@ -31,6 +31,10 @@
   <!-- Storage monitor: probe period [s]; LOW_SPACE below low_space_gb (still writable),
        disk_writable=false below min_free_gb so files are never truncated by a full disk.
        The buffer handlers write nothing until it has published disk_writable. -->
+  <!-- Capture mode recorded in session_info.yaml (capture_mode, calibration): calibration
+       mode and its settings (a dict), see the rig launch file -->
+  <arg name="calibration_mode" default="false"/>
+  <arg name="calibration" default="{}"/>
   <arg name="probe_period" default="5.0"/>
   <arg name="low_space_gb" default="20.0"/>
   <arg name="min_free_gb" default="1.0"/>
@@ -55,6 +59,8 @@
     <rosparam param="software_packages" subst_value="true">$(arg software_packages)</rosparam>
     <param name="test_utils_path" type="str" value="$(arg test_utils_path)"/>
     <rosparam param="gnss_receiver" subst_value="true">$(arg gnss_receiver)</rosparam>
+    <param name="calibration_mode" type="bool" value="$(arg calibration_mode)"/>
+    <rosparam param="calibration" subst_value="true">$(arg calibration)</rosparam>
   </node>
 
   <node pkg="multispectral_acquire" type="storage_monitor_node.py"

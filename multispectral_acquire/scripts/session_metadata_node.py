@@ -5,10 +5,12 @@ Writes into the session folder (~output_path), next to the sensor subfolders
 the buffer handlers create:
 
   session_info.yaml     `toolchain` (one-line summary of the software and
-                        device versions) first; on every recording OFF->ON one
-                        entry is appended to `recordings`: wall time, clock
-                        state, NTP, PHC offsets, Ouster PTP state, camera time
-                        domains, software (version, path and git state of the
+                        device versions) first, `capture_mode` (normal or
+                        calibration, with its `calibration` settings); on
+                        every recording OFF->ON one entry is appended to
+                        `recordings`: wall time, clock state, NTP, PHC
+                        offsets, Ouster PTP state, camera time domains,
+                        software (version, path and git state of the
                         packages as resolved at run time, SDKs), devices
                         (model, serial, firmware), launch context and a
                         rosparam dump of the rig.
@@ -70,6 +72,7 @@ DEVICE_FIELDS = ('model', 'serial', 'firmware')
 OUSTER_SUMMARY_KEYS = ('prod_line', 'prod_pn', 'prod_sn', 'build_rev', 'lidar_mode', 'udp_profile_lidar',
                        'timestamp_mode')
 MAX_EXAMPLES = 20
+INTERMEDIATE = re.compile(r'^\d+_\d+$')   # calibration mode file name <frame>_<n>
 
 
 # --------------------------------------------------------------------------
@@ -240,6 +243,7 @@ def scan_folder(path):
     hidden = 0
     ext_count = {}
     frames = {}
+    intermediates = set()   # calibration mode: <frame>_<n>
     for root, dirs, names in os.walk(path):
         dirs[:] = [d for d in dirs if not d.startswith('.')]
         for name in names:
@@ -260,6 +264,8 @@ def scan_folder(path):
             ext_count[ext] = ext_count.get(ext, 0) + 1
             if stem.isdigit():
                 frames.setdefault(int(stem), set()).add(ext)
+            elif INTERMEDIATE.match(stem):
+                intermediates.add(stem)
     out = {'files': files, 'bytes': size, 'zero_byte_files': len(zero)}
     if zero:
         out['zero_byte_examples'] = sorted(zero)[:MAX_EXAMPLES]
@@ -283,6 +289,8 @@ def scan_folder(path):
             out['frames']['incomplete_examples'] = incomplete[:MAX_EXAMPLES]
     else:
         out['frames'] = None
+    if intermediates:
+        out['intermediates'] = len(intermediates)
     return out
 
 
@@ -578,6 +586,10 @@ class SessionMetadataNode(object):
         self.shutdown_quiet = float(gp('~shutdown_quiet', 1.0))
         self.shutdown_max_wait = float(gp('~shutdown_max_wait', 3.0))
         self.retry_period = float(gp('~retry_period', 5.0))
+        # capture mode of the launch (session-level: one launch = one session folder)
+        self.calibration_mode = bool(gp('~calibration_mode', False))
+        calib = gp('~calibration', {})
+        self.calibration = dict(calib) if isinstance(calib, dict) else {}
 
         self._lock = threading.Lock()
         self._events = queue.Queue()
@@ -815,7 +827,11 @@ class SessionMetadataNode(object):
         entry['errors'] = errors
         self._info['recordings'].append(entry)
         self._info['updated_wall_time'] = wall_iso(time.time())
-        self._info = dict(toolchain=entry.get('toolchain'), **{k: v for k, v in self._info.items() if k != 'toolchain'})
+        head = {'toolchain': entry.get('toolchain'),
+                'capture_mode': 'calibration' if self.calibration_mode else 'normal'}
+        if self.calibration_mode:
+            head['calibration'] = self.calibration
+        self._info = dict(head, **{k: v for k, v in self._info.items() if k not in head})
         written = self._write(SESSION_INFO, dump_yaml(self._info), None)
         level = rospy.loginfo if written and not errors else rospy.logwarn
         level('[session_metadata] recording #%d started: %s %s%s'

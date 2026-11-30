@@ -5,7 +5,7 @@ What a session folder contains and the rules that keep it consistent: which fram
 ## Session folder
 
 ```
-<dataset_output_path>/mult_<dd-mm-YYYY_HHhMMm>[_CLOCK-INVALID][_<n>]/     (Fisheye: pr_...)
+<dataset_output_path>/mult_<dd-mm-YYYY_HHhMMm>[_CLOCK-INVALID][_<n>]/     (calibration: calib_..., Fisheye: pr_...)
 ├── session_info.yaml       one entry per recording start: clock, PTP, time domains, versions, launch, rosparam
 ├── session_summary.yaml    recording intervals, per-folder counts, incomplete frames
 ├── tf_static.yaml          static transforms seen on /tf_static
@@ -118,3 +118,25 @@ Neither IMU used to be part of the dataset. Two `handler_type: imu` followers ru
 - The stored `seq` is the sensor's sequence number (see [pairing.md](pairing.md#provenance)), so per-frame yaml and CSV rows can be matched.
 
 Synthetic check: a per-frame yaml for every visible frame with |delta| ≤ 24 ms (UM7) and ≤ 4.4 ms (Ouster IMU), the closest sample each time; the CSV holds every sample published while recording, with non-decreasing stamps.
+
+## Calibration mode
+
+`launch_with_timestamp.sh multispectral calibration_mode:=true` records a session for the LiDAR/camera calibration, as HITOS does. What it changes, and why:
+
+- **Folder `calib_<date>`** instead of `mult_<date>`, so calibration and dataset sessions never mix; never reused (`_2`, ...) and `_CLOCK-INVALID` as for `mult_`. `session_info.yaml` starts with `capture_mode: calibration` and the settings used (`calibration`: `lidar_crop`, `visible_hz`, `lidar_store_max_hz`, `lwir_store_max_hz`, `pixels`); other sessions say `capture_mode: normal`.
+- **Whole LiDAR.** The crop nodes are not launched; the store handlers take the uncropped `ouster/*_sync` and write the whole cloud (the same lossless `.bin` + yaml as normal mode) and the whole range, reflectivity, signal and near-IR images, so a target outside the camera crop is in the data too. The camera GUI's LiDAR preview shows them uncropped.
+- **Paired frames as in normal mode**: same visible trigger, pairing rule, scan offset (still measured over the camera crop box), names and provenance. Calibration and datasets share one time base.
+- **Samples between paired frames.** The LWIR (30 Hz) and the LiDAR (10 Hz, the five products of a scan together) also store samples between two paired frames, named after the earlier frame `<img_name>_<n>` (HITOS naming): n counts every sample since the paired one, so it tells how far it is (LiDAR `_5` = 0.5 s). They belong to that frame: written iff it was recorded. Their `sync` block has `role: intermediate`, `frame_name`, `intermediate_index`, `delta_ns` (time after the frame's target) and the sample's own stamp, arrival and time source (LiDAR: scan stamp and offset). They are written when the next frame is paired (recorded or not), from the samples still buffered (3 s LWIR, 2 s LiDAR), so the last frame before the capture stops has none.
+- **Storage caps by time**, `calib_lidar_store_max_hz` and `calib_lwir_store_max_hz` (2 Hz, 0 = every sample): only the samples closest to paired time + k / cap are stored (up to half a step before the next paired one). With the visible at 1 Hz that is the paired frame plus the sample closest to the middle of the interval: the LiDAR scan crossing the camera FOV at the half second (phase lock) and the LWIR frame within ±17 ms of it, so the two intermediates are near-pairs too. Every LWIR frame would be 30 near-identical frames per second (9 MB/s, 30 file writes and fsyncs per second from a Python process), every scan 37 MB/s. The cap follows the samples' time, not a 1-in-N count, so a sensor that slows down is stored at its own rate. HITOS stores a sample once 1/cap has passed since the last stored one; with an interval that is not a multiple of the step (31 LWIR frames between two paired ones) that also stores one right before the next paired frame.
+- **Visible: no cap.** Every visible frame is a paired frame; a cap would only drop whole frames. Denser paired sets: `output_frame_rate:=2` (the phase-aligned trigger and the Ouster phase lock still meet at .0 and .5 s).
+- **Pixels as `.npy`** (`calib_store_raw`, default true; false = PNG): PNG encoding takes ~55 ms per visible frame (above) and the store threads now write several images per second, `np.save` is a copy. The `.npy` header has shape and dtype; the channel order is in the yaml (`image.encoding` of camera frames, `encoding` of LiDAR images, which also say `storage: npy`). There is no conversion tool (HITOS has none either):
+  ```python
+  import numpy as np, cv2
+  a = np.load('visible/0000012.npy')        # (1200, 1600, 3) uint8, BGR (image.encoding: bgr8)
+  cv2.imwrite('0000012.png', a)              # the PNG normal mode writes
+  r = np.load('lidar_range/0000012_5.npy')   # (64, 1024) uint16
+  ```
+- **Everything else as in normal mode**: GNSS, odometry, DHT22 and IMU yaml per paired frame, IMU and NMEA CSV logs, session files. `session_summary.yaml` counts the `<frame>_<n>` files per folder as `intermediates`.
+- **Data rate** with the defaults (OS-1-64 at 1024 columns, 48 B per point): visible 5.8 MB/s (.npy), LiDAR cloud 2 × 3.1 MB/s and images 2 × 4 × 131 kB/s, LWIR 2 × 307 kB/s: ~14 MB/s, ~50 GB per hour. Calibration sessions are meant to last minutes.
+
+Calibration mode exists for the Multispectral rig only (`launch_with_timestamp.sh fisheye calibration_mode:=true` refuses to start); the Fisheye rig stores its full cloud anyway. Checked by the `calibration` scenario of `run_sync_tests.py` and `check_capture.py --calibration` (C11 whole clouds, C12 `.npy` files, intermediates and caps).

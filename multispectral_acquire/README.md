@@ -75,7 +75,7 @@ Each driver publishes `ImageWithMetadata` (`image` + `metadata` with hardware ti
 | `session_metadata_node.py` | Session files (`session_info.yaml`, `session_summary.yaml`, `tf_static.yaml`, `ouster_metadata.json`) and the software/device versions ([README_session_services.md](README_session_services.md)) |
 | `storage_monitor_node.py` | Dataset disk health, `disk_writable` gate of the buffer handlers ([README_session_services.md](README_session_services.md)) |
 | `cleanup_stale_nodes.py` | Removes stale ROS master registrations of a namespace before a launch |
-| `launch_with_timestamp.sh` | `launch_with_timestamp.sh multispectral\|fisheye [name:=value ...]`: starts a rig in a new session folder named after the start time (never reused, `_CLOCK-INVALID` when the clock is not trustworthy) |
+| `launch_with_timestamp.sh` | `launch_with_timestamp.sh multispectral\|fisheye [name:=value ...]`: starts a rig in a new session folder named after the start time (never reused, `_CLOCK-INVALID` when the clock is not trustworthy; `calib_` instead of `mult_` with `calibration_mode:=true`) |
 
 ### Python Buffer Handler
 
@@ -124,6 +124,7 @@ The Fisheye rig pairs its full cloud with the generic handler and `~lidar_scan_o
 | `sensor_frame_id` | the sensor's own `header.frame_id` (directly stored files also keep their own `header.frame_id`/`seq`) |
 | `sample_offset_ns`, `sample_offset_source` | camera follower paired at its own mid-exposure (`own_exposure`) and/or a constant |
 | LiDAR only: `scan_stamp_ns`, `scan_offset_ns` (+`scan_offset_source`: offset the pairing used), `scan_offset_measured_ns` (this scan's own), `fov_t_min_ns`, `fov_t_max_ns`, `fov_points`, `products`, `products_missing`, `stamp_mismatch_ns` | scan used and how its pairing time was obtained |
+| Calibration intermediates only: `role: intermediate`, `frame_name`, `intermediate_index` | file `<master_img_name>_<n>`, a sample between two paired ones; `delta_ns` = its time after the frame's target ([calibration mode](docs/dataset.md#calibration-mode)) |
 
 `img_pair_name` of camera yaml files = master img_name (the paired LWIR/rear image keeps its own counter in `img_name`).
 
@@ -148,6 +149,13 @@ The Fisheye rig pairs its full cloud with the generic handler and `~lidar_scan_o
 - **GNSS** (`sensor_msgs/NavSatFix`): `fix_valid: true` and the position when `status >= 0` and latitude/longitude are finite; otherwise `fix_valid: false` with header, status and `sync` only (no NaN position fields). With `~time_reference_topic` (`/time_reference`, `sensor_msgs/TimeReference`) the closest sample is stored as `gnss_time: {utc_ns, host_ns, host_minus_gnss_ns, source, sample_minus_fix_ns}`; with `~fix_quality_topic` (any message; the launch files pass `/gnss/fix_quality`, `''` = off) as `fix_quality`.
 - **CSV logger** (`handler_type: csv_log`): every message of `~data_topic` received while recording in `<output_path>/<~csv_name>`: `header_stamp_ns, arrival_ns, time_source` and the message fields flattened (lists as JSON). Used for the raw NMEA sentences (`buffer_nmea`: `/gnss/nmea_sentence`, `nmea_msgs/Sentence` -> `gnss_nmea/sentences.csv`). If `~message_type` is not installed it logs a WARN and idles.
 - **IMU** (`handler_type: imu`, `imu_um7/`, `imu_ouster/`): per-frame yaml of the closest sample plus `samples.csv` with every sample received while recording (`header_stamp_ns, arrival_ns, time_source, seq`, orientation, angular velocity, linear acceleration, the three covariances). Appended across recording stretches of a session (rows only between start and stop), flushed every second, fsynced and closed when recording stops, when the disk becomes not writable and on shutdown. When the disk is writable again during a recording, the log carries on in the same file (`Resuming <file>`).
+
+#### Calibration mode
+
+Set by `multispectral_launch.launch calibration_mode:=true` ([docs/dataset.md](docs/dataset.md#calibration-mode)); every parameter below is set only in that mode:
+- `~calibration_mode` (follower, `ouster_scan`): the samples between two paired ones are stored too, as `<frame>_<n>` (frame = the earlier paired one, n = index among all samples since it), when the next frame is paired. `~store_max_hz` caps them by time: only the samples closest to paired time + k / cap are kept (0 = all). The `ouster_scan` handler publishes such scans to the store handlers with all five products.
+- `~store_raw`: pixels as `.npy` (`np.save`) instead of PNG; the yaml records the encoding (`image:` block of camera frames, `storage: npy` of LiDAR images).
+- `~sync_topic`: republish topic (default `<data_topic>_sync`); the LiDAR store handlers, which then take the uncropped `ouster/*_sync`, keep the normal-mode names so the GUI preview still works.
 
 #### Recording control
 
@@ -193,9 +201,9 @@ The host side (chrony with GNSS time, `phc2sys` pushing the host clock to the NI
 
 | Launch | Description |
 |--------|-------------|
-| `multispectral_launch.launch` | Multispectral rig: cameras + LIDAR crop + buffer handlers + session services; the only place the LiDAR crop (`fov_*`) is set |
+| `multispectral_launch.launch` | Multispectral rig: cameras + LIDAR crop + buffer handlers + session services; the only place the LiDAR crop (`fov_*`) and the calibration mode settings are set |
 | `multispectral_buffer_handlers.launch` | All buffer handler instances (included by main launch) |
-| `multispectral_lidar_crop.launch` | LIDAR FOV crop nodes (included by main launch) |
+| `multispectral_lidar_crop.launch` | LIDAR FOV crop nodes (included by main launch, not in calibration mode) |
 | `fisheye_launch.launch` | Fisheye rig: cameras + buffer handlers + session services |
 | `fisheye_buffer_handlers.launch` | Buffer handlers for fisheye setup |
 | `session_services.launch` | recording_control, session_metadata and storage_monitor of one rig (included by both rig launches, [README_session_services.md](README_session_services.md)) |
@@ -226,6 +234,9 @@ The host side (chrony with GNSS time, `phc2sys` pushing the host clock to the NI
 | Buffer `disk_writable_topic` | `storage_monitor/disk_writable` | Storage monitor gate (no writes, no folders while false or before its first message; `''` = no gate) |
 | `gnss_time_reference_topic` / `gnss_fix_quality_topic` | `/time_reference` / `/gnss/fix_quality` | Attached to each gnss yaml as `gnss_time` / `fix_quality` (`''` = off) |
 | `nmea_topic` / `nmea_type` | `/gnss/nmea_sentence` / `nmea_msgs/Sentence` | Raw NMEA log `gnss_nmea/sentences.csv` |
+| `calibration_mode` | `false` | Calibration session ([docs/dataset.md](docs/dataset.md#calibration-mode)): folder `calib_<session>`, no LiDAR crop, LWIR frames and LiDAR scans between paired frames stored as `<frame>_<n>`, pixels as `.npy`; paired frames as in normal mode. Multispectral rig only |
+| `calib_lidar_store_max_hz` / `calib_lwir_store_max_hz` | `2.0` / `2.0` | Calibration storage caps by time (paired frame + the sample closest to mid-interval at 1 Hz; `0` = every sample). The visible camera stores every frame at `output_frame_rate` |
+| `calib_store_raw` | `true` | Calibration pixels as `.npy` (`false` = PNG) |
 
 ### GigE stream tuning
 
@@ -268,7 +279,7 @@ The Ouster driver (`ouster_ros`, launched externally by `sensors_manager`) publi
 | Signal | `/ouster/signal_image` | Photon count / signal strength |
 | Near-IR | `/ouster/nearir_image` | Ambient infrared light |
 
-All are cropped by `image_crop_node` to match the cameras' FOV before storage.
+All are cropped by `image_crop_node` to match the cameras' FOV before storage (stored whole in calibration mode).
 
 ## Documentation
 
@@ -278,7 +289,7 @@ Design notes, measurements and the reasons behind the behaviour described above:
 |---|---|
 | [docs/camera_drivers.md](docs/camera_drivers.md) | Basler software trigger, FLIR lock-aware PTP, time domains, software timestamp calibration, GigE pacing, self-recovery, phase-aligned trigger |
 | [docs/pairing.md](docs/pairing.md) | Mid-exposure target, bounded wait, time source, LiDAR scan pairing and its link to the Ouster phase lock, provenance, bag replay |
-| [docs/dataset.md](docs/dataset.md) | Session folder, complete-or-absent frames, atomic writes, disk gate, handler respawn, point clouds, GNSS, IMU |
+| [docs/dataset.md](docs/dataset.md) | Session folder, complete-or-absent frames, atomic writes, disk gate, handler respawn, point clouds, GNSS, IMU, calibration mode |
 | [docs/session_services.md](docs/session_services.md) | Recording switch owner, session metadata, storage monitor, software and device versions |
 | [README_session_services.md](README_session_services.md) | Contract of the session services (topics, service, files) |
 | [test/README.md](test/README.md) | Tests and how to run them |

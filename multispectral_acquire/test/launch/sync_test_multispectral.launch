@@ -12,10 +12,16 @@
   <arg name="fov_v_min_deg" default="-11.5"/>
   <arg name="fov_v_max_deg" default="11"/>
   <arg name="gnss_fix_quality_topic" default=""/>
+  <!-- calibration mode: defaults of multispectral_launch.launch -->
+  <arg name="calibration_mode" default="false"/>
+  <arg name="calib_lidar_store_max_hz" default="2.0"/>
+  <arg name="calib_lwir_store_max_hz" default="2.0"/>
+  <arg name="calib_store_raw" default="true"/>
   <arg name="nmea_type" default="nmea_msgs/Sentence"/>
 
   <group ns="Multispectral">
-    <include file="$(find multispectral_acquire)/launch/multispectral_lidar_crop.launch">
+    <include file="$(find multispectral_acquire)/launch/multispectral_lidar_crop.launch"
+             unless="$(arg calibration_mode)">
       <arg name="fov_enabled" value="$(arg fov_enabled)"/>
       <arg name="fov_use_angular" value="$(arg fov_use_angular)"/>
       <arg name="fov_h_min_deg" value="$(arg fov_h_min_deg)"/>
@@ -35,6 +41,10 @@
       <arg name="fov_h_max_deg" value="$(arg fov_h_max_deg)"/>
       <arg name="fov_v_min_deg" value="$(arg fov_v_min_deg)"/>
       <arg name="fov_v_max_deg" value="$(arg fov_v_max_deg)"/>
+      <arg name="calibration_mode" value="$(arg calibration_mode)"/>
+      <arg name="calib_lidar_store_max_hz" value="$(arg calib_lidar_store_max_hz)"/>
+      <arg name="calib_lwir_store_max_hz" value="$(arg calib_lwir_store_max_hz)"/>
+      <arg name="calib_store_raw" value="$(arg calib_store_raw)"/>
     </include>
   </group>
 </launch>

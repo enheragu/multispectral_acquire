@@ -6,8 +6,9 @@
 Covers decide_match (bounded wait), TimeSourceTracker (plausibility and
 hysteresis), raw_header_stamp_ns, fov_crop_box (mirror of the crop nodes),
 scan_fov_time_offset (per-point 't'), navsatfix_yaml, ImuCsvWriter, the
-TimedBuffer retention, the CSV logs across a disk flap and a respawn, and the
-storage folder.
+TimedBuffer retention, the CSV logs across a disk flap and a respawn, the
+storage folder, and the calibration mode (intermediate samples, storage cap,
+.npy pixels).
 """
 import importlib.util
 import io
@@ -506,6 +507,180 @@ class CsvAfterRespawn(unittest.TestCase):
             w.close()
             with open(path, newline='') as f:
                 self.assertEqual(list(csv.reader(f)), [['a', 'b'], ['1', '2']])
+
+
+def stream(period_ms, t_end_ms, t0_ms=0.0, jitter_ms=()):
+    """Follower entries every period_ms in [t0, t_end]; jitter_ms[i] added to the i-th."""
+    out, i, t = [], 0, t0_ms
+    while t <= t_end_ms + 1e-9:
+        j = jitter_ms[i] if i < len(jitter_ms) else 0.0
+        out.append(e(t + j))
+        i += 1
+        t = t0_ms + i * period_ms
+    return out
+
+
+class CalibrationIntermediates(unittest.TestCase):
+    """Calibration mode: samples between two paired ones, HITOS naming and the
+    storage rate cap by time."""
+
+    def run_frames(self, entries, paired_ms, max_hz):
+        f = bh.IntermediateFrames(max_hz)
+        out = []
+        for k, p in enumerate(paired_ms):
+            frame, items = f.on_paired(entries, int(p * MS), '%07d' % k)
+            out += ['%s_%d' % (frame, n) for n, _ in items]
+        return out
+
+    def test_every_sample_without_cap(self):
+        lidar = stream(100, 2000)                       # 10 Hz, paired at 0, 1, 2 s
+        names = self.run_frames(lidar, [0, 1000, 2000], 0)
+        self.assertEqual(names, ['0000000_%d' % n for n in range(1, 10)] + ['0000001_%d' % n for n in range(1, 10)])
+
+    def test_cap_keeps_the_true_index(self):
+        lwir = stream(1000 / 30, 2100, t0_ms=4.0)       # 30 Hz free-running, paired ~ whole seconds
+        paired = [min(lwir, key=lambda x: abs(x['ts'] - t * MS))['ts'] / MS for t in (0, 1000, 2000)]
+        f = bh.IntermediateFrames(2.0)
+        got = []
+        for k, p in enumerate(paired):
+            frame, items = f.on_paired(lwir, int(p * MS), k)
+            got += [(frame, n, (x['ts'] / MS) - p_prev) for n, x in items for p_prev in [paired[k - 1]]]
+        # one frame ~0.5 s after each paired one, named after the earlier paired frame
+        self.assertEqual([(g[0], g[1]) for g in got], [(0, 15), (1, 15)])
+        self.assertTrue(all(abs(g[2] - 500) < 1 for g in got))
+
+    def test_jittered_lidar_keeps_its_half_second_scan(self):
+        # phase-locked 10 Hz scans; the one 0.5 s after the paired scan comes
+        # 0.25 ms early (PTP sawtooth): still the one stored
+        lidar = stream(100, 1000, jitter_ms=[0, 0, 0, 0, 0, -0.25])
+        self.assertEqual(self.run_frames(lidar, [0, 1000], 2.0), ['0000000_5'])
+
+    def test_interval_not_a_multiple_of_the_step(self):
+        # 31 LWIR frames between two paired ones (phase wrap): still one, mid-interval
+        lwir = stream(1000 / 30, 1100)
+        self.assertEqual(self.run_frames(lwir, [0, 31000 / 30], 2.0), ['0000000_15'])
+        # LiDAR paired 0.9 s apart (visible not at exactly 1 Hz): one
+        self.assertEqual(len(self.run_frames(stream(100, 1000), [0, 900], 2.0)), 1)
+        # an interval of 0.7 s holds no instant at least half a step before its end
+        self.assertEqual(self.run_frames(stream(100, 1000), [0, 700], 2.0), [])
+
+    def test_cap_by_time_follows_a_slower_input(self):
+        # cap 5 Hz: a 10 Hz input keeps every other sample, the same sensor at
+        # 5 Hz keeps all of them (a 1-in-2 stride would halve it)
+        fast = stream(100, 1000)
+        self.assertEqual(self.run_frames(fast, [0, 1000], 5.0), ['0000000_%d' % n for n in (2, 4, 6, 8)])
+        slow = stream(200, 1000)
+        self.assertEqual(self.run_frames(slow, [0, 1000], 5.0), ['0000000_%d' % n for n in (1, 2, 3, 4)])
+        slower = stream(1000 / 3, 1000)                 # 3 Hz, below the cap: both kept
+        self.assertEqual(self.run_frames(slower, [0, 1000], 5.0), ['0000000_1', '0000000_2'])
+
+    def test_rate_never_exceeds_the_cap(self):
+        imu_like = stream(10, 10000)                    # 100 Hz, cap 2 Hz, paired at 1 Hz
+        f = bh.IntermediateFrames(2.0)
+        stored = []
+        for k in range(11):
+            _, items = f.on_paired(imu_like, k * 1000 * MS, k)
+            stored += [x['ts'] for _, x in items] + [k * 1000 * MS]
+        stored.sort()
+        gaps = [(b - a) / MS for a, b in zip(stored, stored[1:])]
+        self.assertEqual(min(gaps), 500.0)
+        self.assertEqual(len(stored), 21)               # 10 s at 2 Hz + 1
+
+    def test_first_paired_and_out_of_order(self):
+        f = bh.IntermediateFrames(0)
+        s = stream(100, 3000)
+        self.assertEqual(f.on_paired(s, 1000 * MS, 'a'), (None, []))     # nothing before the first
+        self.assertEqual(f.on_paired(s, 900 * MS, 'b'), (None, []))      # earlier sample: nothing
+        frame, items = f.on_paired(s, 1200 * MS, 'c')
+        self.assertEqual((frame, [x['ts'] // MS for _, x in items]), ('b', [1000, 1100]))
+
+    def test_frame_of(self):
+        self.assertEqual(bh.frame_of('0000012_5'), '0000012')
+        self.assertEqual(bh.frame_of('0000012'), '0000012')
+        self.assertEqual(bh.frame_of('1795000000123456789'), '1795000000123456789')
+
+    def test_intermediate_follows_the_decision_on_its_frame(self):
+        h = object.__new__(bh.GenericBufferHandler)
+        h.store_data = True
+        h.frame_gate = bh.FrameRecordGate(wait_sec=10, queued_wait_sec=10, label='test')
+        out = []
+        h.store_message = lambda msg, name, sync=None: out.append(name)
+        h._store_if_recorded(Imu(), '0000003_15', {'role': 'intermediate'}, True)
+        h._store_if_recorded(Imu(), '0000004_15', {'role': 'intermediate'}, True)
+        self.assertEqual(out, [])
+        h.frame_gate.on_record('0000003', True)
+        h.frame_gate.on_record('0000004', False)        # frame 4 not recorded: neither its intermediates
+        self.assertEqual(out, ['0000003_15'])
+
+    def test_sync_info_keyed_by_the_stored_name(self):
+        import json
+        import threading
+        from std_msgs.msg import String
+        h = object.__new__(bh.GenericBufferHandler)
+        h.data_topic = 'test'
+        h._sync_info_lock = threading.Lock()
+        h._sync_info_cache, h._sync_info_waiting = bh.OrderedDict(), bh.OrderedDict()
+        h._sync_info_cb(String(json.dumps({'master_img_name': '0000003', 'frame_name': '0000003_5'})))
+        h._sync_info_cb(String(json.dumps({'master_img_name': '0000004'})))
+        self.assertEqual(list(h._sync_info_cache), ['0000003_5', '0000004'])
+
+
+def store_handler(folder, store_raw):
+    from cv_bridge import CvBridge
+    h = object.__new__(bh.GenericBufferHandler)
+    h.data_topic = 'test'
+    h.storage_path = folder
+    h.fsync_files = True
+    h.store_raw = store_raw
+    h.bridge = CvBridge()
+    return h
+
+
+class RawPixels(unittest.TestCase):
+    """~store_raw: pixels as .npy (calibration mode), PNG otherwise."""
+
+    def test_image_with_metadata_npy(self):
+        import numpy as np
+        import yaml
+        m, _ = sim.Sim.visible(type('S', (), {'vis_clock': sim.Clock('utc', 0)})(), 3, 10**18, 20 * MS)
+        with tempfile.TemporaryDirectory() as d:
+            store_handler(d, True)._store_image_with_metadata(m, '0000003', {'role': 'master'})
+            self.assertEqual(sorted(os.listdir(d)), ['0000003.npy', '0000003.yaml'])
+            a = np.load(os.path.join(d, '0000003.npy'))
+            self.assertEqual((a.shape, a.dtype), ((48, 64, 3), np.uint8))
+            self.assertEqual(a.tobytes(), m.image.data)
+            with open(os.path.join(d, '0000003.yaml')) as f:
+                y = yaml.safe_load(f)
+            self.assertEqual(y['image'], {'storage': 'npy', 'encoding': 'bgr8', 'width': 64, 'height': 48})
+            self.assertEqual(y['img_name'], '0000003')
+
+    def test_simple_image_npy_mono16(self):
+        import numpy as np
+        import yaml
+        from sensor_msgs.msg import Image
+        img = Image()
+        img.height, img.width, img.encoding, img.step = 4, 8, 'mono16', 16
+        vals = np.arange(32, dtype='<u2') * 1000
+        img.data = vals.tobytes()
+        with tempfile.TemporaryDirectory() as d:
+            store_handler(d, True)._store_simple_image(img, '0000001_5', None)
+            a = np.load(os.path.join(d, '0000001_5.npy'))
+            self.assertEqual((a.shape, a.dtype.kind, a.dtype.itemsize), ((4, 8), 'u', 2))
+            self.assertTrue((a.ravel() == vals).all())
+            with open(os.path.join(d, '0000001_5.yaml')) as f:
+                self.assertEqual(yaml.safe_load(f)['storage'], 'npy')
+
+    def test_png_by_default(self):
+        import yaml
+        from sensor_msgs.msg import Image
+        img = Image()
+        img.height, img.width, img.encoding, img.step = 4, 8, 'mono8', 8
+        img.data = bytes(range(32))
+        with tempfile.TemporaryDirectory() as d:
+            store_handler(d, False)._store_simple_image(img, '0000001', None)
+            self.assertEqual(sorted(os.listdir(d)), ['0000001.png', '0000001.yaml'])
+            with open(os.path.join(d, '0000001.yaml')) as f:
+                self.assertNotIn('storage', yaml.safe_load(f))
 
 
 class Retention(unittest.TestCase):

@@ -7,6 +7,7 @@ Buffers any ROS message and stores data synchronized to a main trigger
 import rospy
 import yaml
 import os
+import re
 import csv
 import json
 import math
@@ -470,6 +471,59 @@ class StoreWorker:
         return self.pending() == 0
 
 
+INTERMEDIATE_NAME = re.compile(r'^(\d+)_(\d+)$')
+
+
+def frame_of(name):
+    """Dataset frame a stored file belongs to: '0000012' for an intermediate
+    '0000012_5' (calibration mode), the name itself otherwise."""
+    m = INTERMEDIATE_NAME.match(name)
+    return m.group(1) if m else name
+
+
+class IntermediateFrames:
+    """Calibration mode: the samples of a follower stream between two paired
+    ones, stored as well (HITOS naming). When a sample is paired with master
+    frame N+1, the samples strictly between the one paired with frame N and this
+    one are named <N>_<n>, n counting every sample since frame N's (1, 2, ...; a
+    capped stream keeps the true index). They belong to frame N: written iff it
+    was recorded. Only the samples still buffered are available.
+
+    Storage rate cap by time (max_hz, ~store_max_hz; 0 = every sample): only the
+    samples closest to the instants paired + k / max_hz are stored (k = 1, 2, ...
+    up to half a step before the next paired sample; within half a step of the
+    instant): about max_hz however fast the stream runs, its own rate when it is
+    slower. With 1 Hz frames and 2 Hz, the LWIR and the LiDAR store the sample
+    closest to the middle of the interval."""
+
+    def __init__(self, max_hz):
+        self.max_hz = float(max_hz or 0.0)
+        self.prev = None     # (paired ts, frame info) of the last paired sample
+
+    def on_paired(self, entries, ts_ns, frame):
+        """entries: buffered samples ({'ts': ...}); ts_ns: pairing time of the
+        sample paired now; frame: anything describing its master frame.
+        Returns (frame info of the previous paired sample, [(n, entry)] to
+        store), or (None, []) when there is no previous paired sample."""
+        prev, self.prev = self.prev, (ts_ns, frame)
+        if prev is None or ts_ns <= prev[0]:
+            return None, []
+        inter = sorted((e for e in entries if prev[0] < e['ts'] < ts_ns), key=lambda e: e['ts'])
+        numbered = list(enumerate(inter, 1))
+        if self.max_hz <= 0 or not numbered:
+            return prev[1], numbered
+        step = 1e9 / self.max_hz
+        chosen = {}
+        k = 1
+        while prev[0] + k * step <= ts_ns - step / 2:
+            at = prev[0] + k * step
+            n, best = min(numbered, key=lambda x: abs(x[1]['ts'] - at))
+            if abs(best['ts'] - at) <= step / 2:
+                chosen[n] = best
+            k += 1
+        return prev[1], sorted(chosen.items())
+
+
 class FrameRecordGate:
     """Which frames belong to the recording, as decided by the master handler.
 
@@ -889,6 +943,15 @@ class GenericBufferHandler(SyncHandlerBase):
         # LWIR offset). Both 0 by default: the sample is paired by its stamp.
         self.sample_exposure_centre = rospy.get_param('~sample_exposure_centre', False)
         self.sample_time_offset_ns = int(rospy.get_param('~sample_time_offset_sec', 0.0) * 1e9)
+        # Calibration mode (docs/dataset.md): a follower with ~calibration_mode
+        # also stores the samples between two paired ones as <frame>_<n>, at most
+        # ~store_max_hz (0 = all, see IntermediateFrames); ~store_raw writes the
+        # pixels of any image handler as .npy instead of PNG (no encoding cost).
+        self.store_raw = rospy.get_param('~store_raw', False)
+        self.intermediates = None
+        if rospy.get_param('~calibration_mode', False) and self.main_topic and not self.store_all \
+                and self.store_data:
+            self.intermediates = IntermediateFrames(rospy.get_param('~store_max_hz', 0.0))
 
         # Storage path (created when the first file of a recording is written,
         # see _ensure_storage_path)
@@ -989,10 +1052,16 @@ class GenericBufferHandler(SyncHandlerBase):
         self._topic_state_lock = threading.Lock()
         
         # Publisher for synchronized data (will be created dynamically with correct type)
-        self.sync_topic = self.data_topic.rstrip('/') + '_sync'
+        self.sync_topic = rospy.get_param('~sync_topic', self.data_topic.rstrip('/') + '_sync')
         self.sync_pub = None  # Will be initialized on first message
         self.sync_msg_class = None
         rospy.loginfo(f"[BufferHandler::{self.data_topic}] Will republish to: {self.sync_topic}")
+        if self.intermediates is not None:
+            cap = self.intermediates.max_hz
+            rospy.loginfo(f"[BufferHandler::{self.data_topic}] Calibration mode: samples between paired ones "
+                          f"stored as <frame>_<n>, {'at most %g Hz' % cap if cap else 'no rate cap'}")
+        if self.store_raw:
+            rospy.loginfo(f"[BufferHandler::{self.data_topic}] Pixels stored as .npy")
         
         if self.time_domain_topic:
             self.time_domain_sub = rospy.Subscriber(self.time_domain_topic, String, self._time_domain_cb,
@@ -1092,10 +1161,11 @@ class GenericBufferHandler(SyncHandlerBase):
             rospy.logwarn(f"\033[91m[BufferHandler::{self.data_topic}] Input topic is NOT being published. Node in STANDBY\033[0m")
 
     def _sync_info_cb(self, msg):
-        """Provenance of one pairing made upstream (see ~sync_info_topic)."""
+        """Provenance of one pairing made upstream (see ~sync_info_topic), keyed
+        by the stored name (frame_name of a calibration intermediate)."""
         try:
             info = json.loads(msg.data)
-            name = info['master_img_name']
+            name = info.get('frame_name') or info['master_img_name']
         except Exception as e:
             rospy.logwarn_throttle(10.0, f"[BufferHandler::{self.data_topic}] Bad sync_info message: {e}")
             return
@@ -1555,14 +1625,20 @@ class GenericBufferHandler(SyncHandlerBase):
                 if decision == 'wait':
                     still_pending.append(request)
                 elif decision == 'match':
-                    matched.append((entry, request, reason, now_mono - request['created_mono']))
+                    # calibration: the samples since the previous paired one, taken
+                    # in decision order (under the lock)
+                    inter = self.intermediates.on_paired(
+                        entries, entry['ts'], {'record': request['record'],
+                                               'master': self._master_provenance(request)}) \
+                        if self.intermediates is not None else None
+                    matched.append((entry, request, reason, now_mono - request['created_mono'], inter))
                 else:
                     self._count_drop()
                     self._warn_count('drop', 10.0, lambda n, r=request, why=reason:
                         f"[BufferHandler::{self.data_topic}] No sync for {n} master frame(s) in the last 10 s, "
                         f"last '{r['base_name']}': {why}")
             self.pending_sync = still_pending
-        for entry, request, resolved_by, waited_sec in matched:
+        for entry, request, resolved_by, waited_sec, inter in matched:
             self._count_match(entry['ts'] - request['target'])
             if resolved_by == 'timeout':
                 self._warn_count('timeout', 30.0, lambda n, r=request:
@@ -1572,7 +1648,44 @@ class GenericBufferHandler(SyncHandlerBase):
             # Serialized: a buffered (deserialized) message may be shared by two
             # pairings and its frame_id is changed while republishing.
             with self._publish_lock:
+                if inter is not None:
+                    self._store_intermediates(*inter)
                 self._process_matched_message(entry['data'], request['base_name'], sync, request['record'])
+
+    def _store_intermediates(self, frame, items):
+        """Calibration mode: store the samples between two paired ones
+        (IntermediateFrames.on_paired). Not republished."""
+        for n, e in items:
+            master = frame['master']
+            name = f"{master['master_img_name']}_{n}"
+            try:
+                msg = self._deserialize_raw_message(e['data'])
+            except Exception as ex:
+                rospy.logerr_throttle(10.0, f"[BufferHandler::{self.data_topic}] Failed to deserialize "
+                                            f"intermediate sample: {ex}")
+                continue
+            sync = {
+                'role': 'intermediate',
+                'frame_name': name,
+                'intermediate_index': n,
+                'matched_stamp_ns': e['ts'],                 # pairing time of this sample
+                'delta_ns': e['ts'] - master['target_ns'],   # after the target of its frame
+                'header_stamp_ns': e.get('stamp'),
+                'arrival_ns': e['arrival'],
+                'time_source': e.get('source', TIME_SOURCE_HEADER),
+            }
+            sync.update(master)
+            sync.update(e.get('scan', {}))
+            sync.update(e.get('sample', {}))
+            if self.time_domain_topic:
+                sync['time_domain'] = self.time_domain or 'unknown'
+            if hasattr(msg, 'header'):
+                sync['sensor_frame_id'] = msg.header.frame_id
+            if hasattr(msg, 'metadata') and hasattr(msg.metadata, 'img_pair_name'):
+                msg = copy.copy(msg)
+                msg.metadata = copy.copy(msg.metadata)
+                msg.metadata.img_pair_name = name
+            self._store_if_recorded(msg, name, sync, frame['record'])
 
     def _follower_provenance(self, entry, request, resolved_by, waited_sec):
         """Sync provenance stored with a paired follower sample (yaml 'sync' key)."""
@@ -1650,7 +1763,8 @@ class GenericBufferHandler(SyncHandlerBase):
         if not self.store_data:
             return
         if self.frame_gate is not None:
-            self.frame_gate.submit(base_name, self.store_message, self._detached(msg), base_name, sync)
+            # an intermediate <frame>_<n> follows the decision on its frame
+            self.frame_gate.submit(frame_of(base_name), self.store_message, self._detached(msg), base_name, sync)
         elif record:
             self.store_message(msg, base_name, sync)
 
@@ -1702,11 +1816,14 @@ class GenericBufferHandler(SyncHandlerBase):
         try:
             # Convert image
             cv_image = self.bridge.imgmsg_to_cv2(msg.image, desired_encoding='passthrough')
-            img_file = os.path.join(self.storage_path, f"{base_name}.png")
-            self._write_png(img_file, cv_image)
-            
+            img_file = self._write_pixels(base_name, cv_image)
+
             # Convert metadata to YAML
             metadata = self._msg_to_dict(msg.metadata)
+            if self.store_raw:
+                # what np.load() cannot tell: the channel order of the array
+                metadata['image'] = {'storage': 'npy', 'encoding': msg.image.encoding,
+                                     'width': msg.image.width, 'height': msg.image.height}
             if sync is not None:
                 metadata['sync'] = sync
             self._write_yaml_last(base_name, metadata)
@@ -1721,9 +1838,8 @@ class GenericBufferHandler(SyncHandlerBase):
         """Store sensor_msgs/Image as PNG + minimal YAML"""
         try:
             cv_image = self.bridge.imgmsg_to_cv2(msg, desired_encoding='passthrough')
-            img_file = os.path.join(self.storage_path, f"{base_name}.png")
-            self._write_png(img_file, cv_image)
-            
+            img_file = self._write_pixels(base_name, cv_image)
+
             # Minimal metadata
             metadata = {
                 'timestamp': msg.header.stamp.to_nsec(),
@@ -1732,6 +1848,8 @@ class GenericBufferHandler(SyncHandlerBase):
                 'encoding': msg.encoding,
                 'frame_id': msg.header.frame_id
             }
+            if self.store_raw:
+                metadata['storage'] = 'npy'
             if sync is not None:
                 metadata['sync'] = sync
             self._write_yaml_last(base_name, metadata)
@@ -1795,6 +1913,17 @@ class GenericBufferHandler(SyncHandlerBase):
             rospy.logerr(f"[BufferHandler::{self.data_topic}] Failed to store generic YAML: {e}")
             return False
     
+    def _write_pixels(self, base_name, cv_image):
+        """<base>.png, or with ~store_raw <base>.npy (np.save: shape and dtype in
+        its header, np.load() reads it back); returns the path."""
+        if self.store_raw:
+            path = os.path.join(self.storage_path, f"{base_name}.npy")
+            atomic_write(path, lambda f: np.save(f, cv_image, allow_pickle=False), self.fsync_files)
+            return path
+        path = os.path.join(self.storage_path, f"{base_name}.png")
+        self._write_png(path, cv_image)
+        return path
+
     def _write_png(self, path, cv_image):
         ok, buf = cv2.imencode('.png', cv_image)
         if not ok:
@@ -1892,6 +2021,15 @@ class OusterScanHandler(SyncHandlerBase):
         self.buffer_window_sec = rospy.get_param('~buffer_window_sec', 2.0)
         self.product_timeout_sec = rospy.get_param('~product_timeout_sec', 1.0)
         self.fov = read_fov_params()
+        # Calibration mode: the scans between two paired ones are published too,
+        # as <frame>_<n> (IntermediateFrames), at most ~store_max_hz (0 = all);
+        # the store handlers store whatever arrives, so the cap is applied here.
+        self.intermediates = None
+        if rospy.get_param('~calibration_mode', False):
+            self.intermediates = IntermediateFrames(rospy.get_param('~store_max_hz', 0.0))
+            cap = self.intermediates.max_hz
+            rospy.loginfo(f"[BufferHandler::{self.data_topic}] Calibration mode: scans between paired ones "
+                          f"published as <frame>_<n>, {'at most %g Hz' % cap if cap else 'no rate cap'}")
         # The rig's recording switch: tells the store handlers behind the crop
         # nodes whether a frame's master was recorded (see _master_request).
         self.recording_enabled = False
@@ -1941,7 +2079,9 @@ class OusterScanHandler(SyncHandlerBase):
         if name not in self.pubs:
             self.classes[name] = self._get_message_class(msg_type)
             topic = next(p['sync_topic'] for p in self.products if p['name'] == name)
-            self.pubs[name] = rospy.Publisher(topic, self.classes[name], queue_size=10)
+            # calibration mode: the intermediates of a frame go out in one burst
+            self.pubs[name] = rospy.Publisher(topic, self.classes[name],
+                                              queue_size=10 if self.intermediates is None else 40)
         stamp = raw_header_stamp_ns(msg_raw._buff)
         data = msg_raw
         measured = None
@@ -2064,6 +2204,7 @@ class OusterScanHandler(SyncHandlerBase):
             entries = [self._scan_entry(rec) for rec in self.scans.values()]
             alive = {name for name, t in self.last_arrival_mono.items() if now_mono - t <= self.product_timeout_sec}
             still = deque()
+            hold = False
             for req in self.pending:
                 if req.get('entry') is None:
                     decision, entry, reason = decide_match(entries, req['target'], self._max_diff_ns_for,
@@ -2082,23 +2223,37 @@ class OusterScanHandler(SyncHandlerBase):
                     req['decided_mono'] = now_mono
                 rec = req['entry']['rec']
                 missing = alive - set(rec.msgs)
-                if missing and now_mono < rec.first_arrival_mono + self.scan_complete_wait_sec:
+                if hold or (missing and now_mono < rec.first_arrival_mono + self.scan_complete_wait_sec):
                     still.append(req)          # products of the chosen scan still in flight
+                    # calibration: later frames wait too (intermediates in frame order)
+                    hold = self.intermediates is not None
                     continue
-                ready.append((req, dict(rec.msgs), sorted(set(p['name'] for p in self.products) - set(rec.msgs))))
+                # calibration: the scans since the previous paired one, taken in
+                # decision order (under the lock)
+                inter = self._take_intermediates(req, entries) if self.intermediates is not None else []
+                ready.append((req, dict(rec.msgs), sorted(self._product_names() - set(rec.msgs)), inter))
             self.pending = still
-        for req, msgs, missing in ready:
+        for req, msgs, missing, inter in ready:
             with self._publish_lock:      # buffered clouds are shared, frame_id changes while publishing
+                for frame, n, entry, scan_msgs in inter:
+                    self._publish_intermediate(frame, n, entry, scan_msgs)
                 self._publish_scan(req, msgs, missing)
 
-    def _publish_scan(self, req, msgs, missing):
-        entry = req['entry']
+    def _product_names(self):
+        return set(p['name'] for p in self.products)
+
+    def _take_intermediates(self, req, entries):
+        """Calibration mode: the scans between the previous paired scan and this
+        one that are published as <frame>_<n> (IntermediateFrames)."""
+        frame, items = self.intermediates.on_paired(
+            entries, req['entry']['ts'], {'record': req['record'], 'master': self._master_provenance(req)})
+        return [(frame, n, e, dict(e['rec'].msgs)) for n, e in items]
+
+    def _scan_sync(self, entry, msgs):
+        """Scan part of the provenance of a published scan."""
         rec = entry['rec']
-        delta = entry['ts'] - req['target']
-        sync = {
-            'role': 'follower',
+        return {
             'matched_stamp_ns': entry['ts'],             # scan stamp + scan-centre offset
-            'delta_ns': delta,
             'header_stamp_ns': rec.stamp,                # scan stamp shared by all products
             'scan_stamp_ns': rec.stamp,
             'arrival_ns': rec.first_arrival_ns,
@@ -2110,36 +2265,66 @@ class OusterScanHandler(SyncHandlerBase):
             'fov_t_max_ns': rec.fov_t_max_ns,
             'fov_points': rec.fov_points,
             'products': sorted(msgs),
+        }
+
+    def _publish_scan(self, req, msgs, missing):
+        entry = req['entry']
+        delta = entry['ts'] - req['target']
+        sync = self._scan_sync(entry, msgs)
+        sync.update({
+            'role': 'follower',
+            'delta_ns': delta,
             'products_missing': missing,
             'max_time_diff_ns': self._max_diff_ns_for(entry),
             'resolved_by': req['resolved_by'],
             'wait_ms': round((time.monotonic() - req['created_mono']) * 1e3, 1),
-        }
-        out = {}
-        for name, data in msgs.items():
-            try:
-                out[name] = data if not isinstance(data, rospy.AnyMsg) else self.classes[name]().deserialize(data._buff)
-            except Exception as e:
-                rospy.logerr(f"[BufferHandler::{self.data_topic}] Could not deserialize {name}: {e}")
-        frame_ids = {name: m.header.frame_id for name, m in out.items()}
-        seqs = {name: m.header.seq for name, m in out.items()}
-        sync['sensor_frame_id'] = frame_ids.get('points', next(iter(frame_ids.values()), None))
+        })
         sync.update(self._master_provenance(req))
-        self._publish_sync_info(sync, req['record'])
-        for name, msg in out.items():
-            try:
-                msg.header.frame_id = req['base_name']
-                self.pubs[name].publish(msg)
-            except Exception as e:
-                rospy.logerr(f"[BufferHandler::{self.data_topic}] Could not republish {name}: {e}")
-            finally:
-                msg.header.frame_id = frame_ids[name]   # the buffered cloud is shared
-                msg.header.seq = seqs[name]             # publish() overwrote it
+        self._publish_products(req['base_name'], msgs, sync, req['record'])
         self._count_match(delta)
         if missing:
             self._warn_count('missing', 10.0, lambda n:
                 f"[BufferHandler::{self.data_topic}] {n} frame(s) in the last 10 s without some products of their "
                 f"scan, last '{req['base_name']}' missing {missing}")
+
+    def _publish_intermediate(self, frame, n, entry, msgs):
+        """Calibration mode: publish an unpaired scan as <frame>_<n> (stored iff
+        frame was recorded)."""
+        master = frame['master']
+        name = f"{master['master_img_name']}_{n}"
+        sync = self._scan_sync(entry, msgs)
+        sync.update({
+            'role': 'intermediate',
+            'frame_name': name,
+            'intermediate_index': n,
+            'delta_ns': entry['ts'] - master['target_ns'],   # after the target of its frame
+            'products_missing': sorted(self._product_names() - set(msgs)),
+        })
+        sync.update(master)
+        self._publish_products(name, msgs, sync, frame['record'])
+
+    def _publish_products(self, name, msgs, sync, record):
+        """Publish the provenance, then every product of one scan with
+        frame_id = name (the stored file name)."""
+        out = {}
+        for pname, data in msgs.items():
+            try:
+                out[pname] = data if not isinstance(data, rospy.AnyMsg) else self.classes[pname]().deserialize(data._buff)
+            except Exception as e:
+                rospy.logerr(f"[BufferHandler::{self.data_topic}] Could not deserialize {pname}: {e}")
+        frame_ids = {pname: m.header.frame_id for pname, m in out.items()}
+        seqs = {pname: m.header.seq for pname, m in out.items()}
+        sync['sensor_frame_id'] = frame_ids.get('points', next(iter(frame_ids.values()), None))
+        self._publish_sync_info(sync, record)
+        for pname, msg in out.items():
+            try:
+                msg.header.frame_id = name
+                self.pubs[pname].publish(msg)
+            except Exception as e:
+                rospy.logerr(f"[BufferHandler::{self.data_topic}] Could not republish {pname}: {e}")
+            finally:
+                msg.header.frame_id = frame_ids[pname]  # the buffered cloud is shared
+                msg.header.seq = seqs[pname]            # publish() overwrote it
 
     def run(self):
         rospy.spin()

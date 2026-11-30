@@ -4,7 +4,24 @@
        (and never reuses a folder) -->
   <arg name="session_folder" default="test_session"/>
   <arg name="dataset_output_path" default="/media/administrator/data/images_eeha"/>
-  <arg name="output_path" default="$(arg dataset_output_path)/mult_$(arg session_folder)"/>
+
+  <!-- Calibration mode (docs/dataset.md "Calibration mode"), for LiDAR/camera calibration:
+       no LiDAR crop (full cloud and LiDAR images stored), the LiDAR scans and LWIR frames
+       between two paired frames stored as <frame>_<n> at most calib_*_store_max_hz
+       (0 = every one), pixels as raw .npy (calib_store_raw false = PNG), session folder
+       calib_<session_folder> instead of mult_<session_folder>. The paired frames are
+       chosen as in normal mode; the visible camera keeps output_frame_rate (each of its
+       frames is a paired frame, a cap would only drop whole frames). 2 Hz stores the
+       paired scan/frame plus the one ~0.5 s later. -->
+  <arg name="calibration_mode" default="false"/>
+  <arg name="calib_lidar_store_max_hz" default="2.0"/>
+  <arg name="calib_lwir_store_max_hz" default="2.0"/>
+  <arg name="calib_store_raw" default="true"/>
+  <arg name="calib_pixels" value="npy" if="$(arg calib_store_raw)"/>
+  <arg name="calib_pixels" value="png" unless="$(arg calib_store_raw)"/>
+  <arg name="session_prefix" value="calib" if="$(arg calibration_mode)"/>
+  <arg name="session_prefix" value="mult" unless="$(arg calibration_mode)"/>
+  <arg name="output_path" default="$(arg dataset_output_path)/$(arg session_prefix)_$(arg session_folder)"/>
   <arg name="output_frame_rate" default="1"/>
   <arg name="main_topic" default="visible_camera/image_with_metadata"/>
   <!-- Recording switch of this rig; the Fisheye rig uses /Fisheye/recording_enabled -->
@@ -117,8 +134,9 @@
       <param name="next_img_index" type="int" value="0"/>
     </node>
     
-    <!-- ====== LIDAR CROP PROCESSING (separate launch) ====== -->
-    <include file="$(find multispectral_acquire)/launch/multispectral_lidar_crop.launch">
+    <!-- ====== LIDAR CROP PROCESSING (separate launch; not in calibration mode) ====== -->
+    <include file="$(find multispectral_acquire)/launch/multispectral_lidar_crop.launch"
+             unless="$(arg calibration_mode)">
       <arg name="fov_enabled" value="$(arg fov_enabled)"/>
       <arg name="fov_use_angular" value="$(arg fov_use_angular)"/>
       <arg name="fov_h_min_deg" value="$(arg fov_h_min_deg)"/>
@@ -138,6 +156,10 @@
       <arg name="fov_h_max_deg" value="$(arg fov_h_max_deg)"/>
       <arg name="fov_v_min_deg" value="$(arg fov_v_min_deg)"/>
       <arg name="fov_v_max_deg" value="$(arg fov_v_max_deg)"/>
+      <arg name="calibration_mode" value="$(arg calibration_mode)"/>
+      <arg name="calib_lidar_store_max_hz" value="$(arg calib_lidar_store_max_hz)"/>
+      <arg name="calib_lwir_store_max_hz" value="$(arg calib_lwir_store_max_hz)"/>
+      <arg name="calib_store_raw" value="$(arg calib_store_raw)"/>
     </include>
 
     <!-- ====== SESSION SERVICES: session metadata files + dataset disk monitor ====== -->
@@ -145,6 +167,8 @@
       <arg name="output_path" value="$(arg output_path)"/>
       <arg name="recording_control_topic" value="$(arg recording_control_topic)"/>
       <arg name="dataset_root" value="$(arg dataset_output_path)"/>
+      <arg name="calibration_mode" value="$(arg calibration_mode)"/>
+      <arg name="calibration" if="$(arg calibration_mode)" value="{lidar_crop: false, visible_hz: $(arg output_frame_rate), lidar_store_max_hz: $(arg calib_lidar_store_max_hz), lwir_store_max_hz: $(arg calib_lwir_store_max_hz), pixels: $(arg calib_pixels)}"/>
     </include>
   </group>
 </launch>

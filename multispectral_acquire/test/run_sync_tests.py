@@ -44,6 +44,10 @@ Scenarios:
                    sentences CSV; the late_master run checks that a CSV logger
                    of a message type that is not installed idles with a WARN
   gui_topic        GUI back end changes only its rig's recording, via the owner's service
+  calibration      calibration_mode:=true: no crop nodes, uncropped cloud and LiDAR images,
+                   LWIR frames and LiDAR scans between paired frames as <frame>_<n> at most
+                   2 Hz, pixels as .npy, paired frames as in normal mode; the production
+                   launch file names the session calib_<session> (mult_ otherwise)
 """
 import argparse
 import csv
@@ -138,6 +142,10 @@ SCENARIOS = {
                       launch_args=['gnss_fix_quality_topic:=/gnss/fix_quality'],
                       check=['--only', 'C1,C7,C8']),
     'gui_topic': dict(gui=True),
+    # calibration mode with the default caps (2 Hz LWIR and LiDAR)
+    'calibration': dict(rig='multispectral', sim=['--duration', '15'], launch_args=['calibration_mode:=true'],
+                        check=['--calibration', '--caps', 'lwir=2,lidar=2', '--expect-offset-ms',
+                               str(OFFSET_PLAIN_MS)]),
 }
 
 
@@ -304,6 +312,7 @@ class Runner:
         self.stop(sim)
         time.sleep(2.0)                                   # last frames decided (max wait <= 1.3 s)
         sources = self.time_sources(rig)
+        topics = [t for t, _ in self.rospy.get_published_topics()]
         off_ns = self.set_recording(rig, False)
         if on_other:
             self.set_recording(other, False)
@@ -341,6 +350,8 @@ class Runner:
             self.set_disk(rig, True)                  # latched: do not leave it false for the next scenario
         if name == 'lidar_gaps':
             fails += self.gap_checks(session, log)
+        if name == 'calibration':
+            fails += self.calibration_checks(session, log, events, topics)
         if sc.get('kills'):
             fails += self.respawn_checks(rig, session, log)
         self.results.append((name, fails))
@@ -600,9 +611,53 @@ class Runner:
         self.say(n == 1, 'crop box on the scan seam: WARN logged once (%d)' % n, fails, 'seam warn')
         return fails
 
+    def calibration_checks(self, session, log, events, topics):
+        fails = []
+        self.say('crop_node' not in log, 'no LiDAR crop node launched', fails, 'crop nodes')
+        dims = set()
+        for d in ('lidar_pointcloud', 'lidar_range', 'lidar_reflec', 'lidar_signal', 'lidar_nearir'):
+            for p in glob.glob(os.path.join(session, d, '*.yaml')):
+                y = yaml.safe_load(open(p))
+                dims.add((d, y['width'], y['height']))
+        self.say(dims and all(w == 1024 for _, w, _ in dims), 'LiDAR stored uncropped (width, height): %s'
+                 % sorted(set((w, h) for _, w, h in dims)), fails, 'uncropped')
+        names = lambda d: [os.path.basename(p)[:-5] for p in glob.glob(os.path.join(session, d, '*.yaml'))]
+        master = [n for n in names('visible') if n.isdigit()]
+        inter = {d: sorted(n for n in names(d) if '_' in n) for d in ('lwir', 'lidar_pointcloud', 'lidar_reflec')}
+        # 2 Hz caps, paired at ~1 Hz: one intermediate ~0.5 s after each paired
+        # sample (none after the last one, and none where a frame was not paired)
+        ok = all(len(master) - 3 <= len(v) <= len(master) for v in inter.values())
+        idx = {d: sorted(set(int(n.split('_')[1]) for n in v)) for d, v in inter.items()}
+        self.say(ok and set(idx['lidar_pointcloud']) <= {4, 5, 6} and set(idx['lwir']) <= set(range(13, 18)),
+                 'one intermediate per frame at the cap (%d master frames): %s, indices %s'
+                 % (len(master), {d: len(v) for d, v in inter.items()}, idx), fails, 'intermediates')
+        gui = '/Multispectral/ouster/reflec_image_sync_cropped_sync'
+        self.say(gui in topics, 'GUI LiDAR preview topic %s still published' % gui, fails, 'gui preview')
+        # the production launch file: session folder prefix and crop nodes per mode
+        env = dict(self.env, MULTISPECTRAL_VISIBLE_IP='0.0.0.0')
+        for mode, prefix, crops in (('true', 'calib', 0), ('false', 'mult', 5)):
+            args = ['multispectral_acquire', 'multispectral_launch.launch', 'calibration_mode:=' + mode,
+                    'session_folder:=S', 'dataset_output_path:=/data']
+            dump = subprocess.run(['roslaunch', '--dump-params'] + args, env=env, capture_output=True, text=True).stdout
+            nodes = subprocess.run(['roslaunch', '--nodes'] + args, env=env, capture_output=True, text=True).stdout
+            out = [l.split(': ', 1)[1] for l in dump.splitlines()
+                   if l.startswith('/Multispectral/session_metadata/output_path')]
+            n_crop = sum(1 for l in nodes.splitlines() if l.endswith('_crop'))
+            self.say(out == ['/data/%s_S' % prefix] and n_crop == crops,
+                     'multispectral_launch.launch calibration_mode:=%s: session folder %s, %d crop nodes'
+                     % (mode, out, n_crop), fails, 'launch ' + mode)
+        return fails
+
     def run_gui(self, d):
         fails = []
+        # the test starts without any recording state: drop the runner's latched
+        # switches of the earlier scenarios while it runs
+        from std_msgs.msg import Bool
+        for pub in self.rec.values():
+            pub.unregister()
         r = subprocess.run([sys.executable, os.path.join(HERE, 'test_gui_recording_topic.py')], env=self.env)
+        self.rec = {rig: self.rospy.Publisher('/%s/recording_enabled' % NS[rig], Bool, queue_size=1, latch=True)
+                    for rig in NS}
         if r.returncode:
             fails.append('gui recording topic')
         self.results.append(('gui_topic', fails))

@@ -194,6 +194,19 @@ class TestHelpers(unittest.TestCase):
         self.assertEqual(r['totals']['zero_byte_files'], 1)
         self.assertEqual(r['totals']['bytes'], 10 * 10 + 10 * 2 + 4 + 5)
 
+    def test_scan_session_counts_calibration_intermediates(self):
+        s = os.path.join(self.dir, 'calib_x')
+        self._frames(os.path.join(s, 'lwir'), (3, 4), ('npy', 'yaml'))
+        for n in ('0000003_15', '0000004_15'):
+            for e in ('npy', 'yaml'):
+                with open(os.path.join(s, 'lwir', '%s.%s' % (n, e)), 'w') as f:
+                    f.write('x')
+        v = smn.scan_session(s)['folders']['lwir']
+        self.assertEqual((v['frames']['count'], v['frames']['incomplete'], v['intermediates']), (2, 0, 2))
+        self.assertEqual(v['extensions'], {'npy': 4, 'yaml': 4})
+        self._frames(os.path.join(s, 'visible'), (3, 4), ('npy', 'yaml'))
+        self.assertNotIn('intermediates', smn.scan_session(s)['folders']['visible'])
+
     def test_wait_quiet(self):
         s = os.path.join(self.dir, 'q')
         os.makedirs(os.path.join(s, 'a'))
@@ -404,6 +417,8 @@ class TestNode(unittest.TestCase):
         info_p = os.path.join(out, 'session_info.yaml')
         info = self.wait_doc(info_p, lambda d: len(d['recordings']) == 1, proc=node)
         self.assertEqual(info['session_name'], 'mult_A')
+        self.assertEqual(info['capture_mode'], 'normal')
+        self.assertNotIn('calibration', info)
         self.assertEqual(info['recording_control_topic'], '/rigA/recording_enabled')
         r0 = info['recordings'][0]
         for key in ('start_wall_time', 'start_unix', 'clock', 'ptp', 'ouster_ptp', 'camera_time_domains',
@@ -655,6 +670,20 @@ class TestNode(unittest.TestCase):
         with open(summ_p) as f:
             self.assertEqual(f.readline().strip(), 'toolchain: ' + d['toolchain'])
         self.assertRegex(node.log(), r'\[session_metadata\] multispectral_acquire \S+ \(.+\)\n')
+
+    def test_calibration_session(self):
+        """calibration_mode: session_info.yaml says so, with the settings, right
+        after the toolchain line."""
+        ns = 'rigG'
+        out = os.path.join(self.ds, 'calib_G')
+        calib = {'lidar_crop': False, 'visible_hz': 1, 'lidar_store_max_hz': 2.0, 'lwir_store_max_hz': 2.0,
+                 'pixels': 'npy'}
+        node = self.start(ns, self.params(ns, out, calibration_mode=True, calibration=calib))
+        self.pub('/rigG/recording_enabled', self.Bool, self.Bool(True))
+        info_p = os.path.join(out, 'session_info.yaml')
+        info = self.wait_doc(info_p, lambda d: len(d['recordings']) == 1, proc=node)
+        self.assertEqual((info['capture_mode'], info['calibration']), ('calibration', calib))
+        self.assertEqual(list(info)[:3], ['toolchain', 'capture_mode', 'calibration'])
 
     def test_respawn_continues_session(self):
         """A node killed while recording: the new process appends and the summary

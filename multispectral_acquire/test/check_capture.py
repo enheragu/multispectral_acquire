@@ -3,12 +3,17 @@
 
     check_capture.py <session_dir> [--truth truth.json] [--rig multispectral|fisheye]
                      [--expect-arrival lidar,lwir,...] [--recording-sec S] [--only C1,C4]
+                     [--calibration [--caps lwir=2,lidar=2]]
 
 Works on any session written by the buffer handlers (synthetic test, bag
 replay or a real capture). It reads the per-frame yaml files, mainly their
 'sync' provenance block, and prints one PASS/FAIL/SKIP line per check with
 the numbers behind it. With --truth (ground truth written by sim_sensors.py)
 it also checks that each follower got the sample that is truly the best one.
+A calibration session (docs/dataset.md; --calibration, implied by its
+session_info.yaml or a calib_ folder name) is checked for its uncropped
+clouds (C11), .npy pixels, intermediate files <frame>_<n> and storage rate
+caps (C12; caps from --caps or session_info.yaml).
 
 Exit code: 0 if no check failed, 1 otherwise.
 """
@@ -75,6 +80,98 @@ class Report:
         self.add(cid, 'PASS' if ok else 'FAIL', text)
 
 
+NPY_DTYPE = {'bgr8': 'uint8', 'rgb8': 'uint8', 'mono8': 'uint8', 'mono16': 'uint16', '8UC1': 'uint8',
+             '16UC1': 'uint16', '32FC1': 'float32'}
+
+
+def calibration_caps(S, arg):
+    """{'lwir': Hz, 'lidar': Hz} from --caps, else from session_info.yaml."""
+    if arg:
+        return {k: float(v) for k, v in (x.split('=') for x in arg.split(',') if x)}
+    try:
+        c = load(os.path.join(S, 'session_info.yaml')).get('calibration') or {}
+        return {k: float(c[k + '_store_max_hz']) for k in ('lwir', 'lidar') if k + '_store_max_hz' in c}
+    except (OSError, AttributeError, ValueError):
+        return {}
+
+
+def check_calibration(rep, S, a, master_dir, mset, lidar_dirs, master_targets=None):
+    """C12: a calibration session. Pixels: a .npy (yaml storage: npy) loads
+    with the shape and dtype its yaml says; intermediate files <frame>_<n> of an existing
+    master frame, with their provenance; the LiDAR intermediates of one name
+    from one scan; the storage caps between stored samples."""
+    import numpy as np
+    pixel_dirs = [d for d in [master_dir, 'lwir'] + lidar_dirs[1:] if os.path.isdir(os.path.join(S, d))]
+    bad, n_npy, n_png = [], 0, 0
+    for d in pixel_dirs:
+        for p in sorted(glob.glob(os.path.join(S, d, '*.yaml'))):
+            y = load(p)
+            img = y.get('image') or y                   # ImageWithMetadata: image block; LiDAR: top level
+            if img.get('storage') != 'npy':             # calib_store_raw false: PNG as in normal mode
+                n_png += os.path.exists(p[:-5] + '.png')
+                continue
+            npy = p[:-5] + '.npy'
+            try:
+                arr = np.load(npy)
+            except Exception as e:
+                bad.append((os.path.relpath(npy, S), 'np.load: %s' % e))
+                continue
+            n_npy += 1
+            enc = img.get('encoding')
+            shape = (img.get('height'), img.get('width')) + ((3,) if enc in ('bgr8', 'rgb8') else ())
+            if arr.shape != shape or str(arr.dtype) != NPY_DTYPE.get(enc, str(arr.dtype)):
+                bad.append((os.path.relpath(npy, S), arr.shape, str(arr.dtype), enc))
+    rep.check('C12', (n_npy or n_png) and not bad, 'calibration pixels: %d .npy files load with the shape/dtype of '
+              'their yaml, %d PNG (%s)%s' % (n_npy, n_png, ', '.join(pixel_dirs), (' BAD %s' % bad[:3]) if bad else ''))
+
+    inter_re = re.compile(r'^(\d+)_(\d+)$')
+    caps = calibration_caps(S, a.caps)
+    targets = sorted(t for t in (master_targets or {}).values() if t is not None)
+    master_rate = (len(targets) - 1) / ((targets[-1] - targets[0]) / 1e9) if len(targets) > 1 else 0.0
+    bad, counts, rates, scans = [], {}, {}, {}
+    for d in ['lwir'] + lidar_dirs:
+        names = {}
+        for p in glob.glob(os.path.join(S, d, '*.yaml')):
+            name = os.path.basename(p)[:-5]
+            m = inter_re.match(name)
+            if m:
+                names[name] = (m.group(1), int(m.group(2)), p)
+        counts[d] = len(names)
+        stored = []
+        for name, (base, idx, p) in names.items():
+            sync = load(p).get('sync') or {}
+            if base not in mset:
+                bad.append((d, name, 'no master frame'))
+            if (sync.get('role'), sync.get('master_img_name'), sync.get('frame_name'), sync.get('intermediate_index')) \
+                    != ('intermediate', base, name, idx) or not (sync.get('delta_ns') or 0) > 0:
+                bad.append((d, name, 'provenance', sync.get('role'), sync.get('frame_name'), sync.get('delta_ns')))
+            stored.append(sync.get('matched_stamp_ns'))
+            if d in lidar_dirs:
+                scans.setdefault(name, set()).add(sync.get('scan_stamp_ns'))
+        for p in glob.glob(os.path.join(S, d, '*.yaml')):
+            if re.match(r'^\d+$', os.path.basename(p)[:-5]):
+                stored.append((load(p).get('sync') or {}).get('matched_stamp_ns'))
+        stored = sorted(t for t in stored if t is not None)
+        cap = caps.get('lidar' if d in lidar_dirs else 'lwir')
+        if len(stored) > 1:
+            rates[d] = (len(stored) - 1) / ((stored[-1] - stored[0]) / 1e9)
+            # paired samples come at the master rate, intermediates fill up to the cap
+            if cap and rates[d] > max(cap, master_rate) * 1.05:
+                bad.append((d, 'stored at %.2f Hz, cap %g Hz' % (rates[d], cap)))
+    lidar_counts = {counts[d] for d in lidar_dirs if d in counts}
+    if len(lidar_counts) > 1:
+        bad.append(('LiDAR products with different intermediates', {d: counts.get(d) for d in lidar_dirs}))
+    mixed = {n: s for n, s in scans.items() if len(s) != 1 or None in s}
+    if mixed:
+        bad.append(('LiDAR intermediate from several scans', list(mixed.items())[:2]))
+    expect = not caps or any(c == 0 or c >= 1.5 * master_rate for c in caps.values())
+    rep.check('C12', (sum(counts.values()) or not expect) and not bad,
+              'calibration intermediates <frame>_<n>: %s, each of a recorded master frame, role intermediate, after '
+              'its frame; one scan per LiDAR name; stored rate %s Hz (frames %.2f Hz, caps %s)%s'
+              % (counts, {d: round(r, 2) for d, r in rates.items()}, master_rate, caps or 'unknown',
+                 (' BAD %s' % bad[:3]) if bad else ''))
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('session')
@@ -88,8 +185,19 @@ def main():
     ap.add_argument('--offset-tol-ms', type=float, default=0.5)
     ap.add_argument('--min-frames', type=int, default=5)
     ap.add_argument('--only', default='')
+    ap.add_argument('--calibration', action='store_true', help='calibration session (uncropped LiDAR, .npy, '
+                    'intermediate files)')
+    ap.add_argument('--caps', default='', help='calibration storage caps [Hz], e.g. lwir=2,lidar=2 '
+                    '(default: session_info.yaml)')
     a = ap.parse_args()
     S = a.session.rstrip('/')
+    if not a.calibration:
+        try:
+            a.calibration = load(os.path.join(S, 'session_info.yaml')).get('capture_mode') == 'calibration'
+        except (OSError, AttributeError):
+            a.calibration = os.path.basename(S).startswith('calib_')
+        if a.calibration:
+            print('calibration session: checked with --calibration')
     rep = Report(set(x for x in a.only.split(',') if x))
     expect_arrival = set(x for x in a.expect_arrival.split(',') if x)
 
@@ -249,7 +357,13 @@ def main():
             if 't' in pts.dtype.names and sync.get('fov_t_min_ns') is not None:
                 valid = pts['range'] > 0 if 'range' in pts.dtype.names else np.ones(len(pts), bool)
                 tv = pts['t'][valid]
-                if tv.size and int(tv.min()) == sync['fov_t_min_ns'] and int(tv.max()) == sync['fov_t_max_ns']:
+                if a.calibration:   # uncropped: the whole sweep, the box inside it
+                    ok_t = tv.size and int(tv.min()) <= sync['fov_t_min_ns'] and int(tv.max()) >= \
+                        sync['fov_t_max_ns'] and int(tv.max()) - int(tv.min()) > sync['fov_t_max_ns'] - \
+                        sync['fov_t_min_ns']
+                else:
+                    ok_t = tv.size and int(tv.min()) == sync['fov_t_min_ns'] and int(tv.max()) == sync['fov_t_max_ns']
+                if ok_t:
                     t_match += 1
                 else:
                     bad.append((n, 'stored t range differs from the scan-offset box'))
@@ -257,8 +371,13 @@ def main():
             bad.append((n, 'decode: %s' % e))
     if lrows['lidar_pointcloud']:
         rep.check('C11', not bad, 'lidar_pointcloud: %d .bin = raw PointCloud2 data decoded with the yaml layout; '
-                  'stored per-point t range == provenance fov_t range in %d%s'
-                  % (n_ok, t_match, (' BAD %s' % bad[:3]) if bad else ''))
+                  'stored per-point t range %s provenance fov_t range in %d%s'
+                  % (n_ok, 'contains the' if a.calibration else '==', t_match, (' BAD %s' % bad[:3]) if bad else ''))
+
+    # ------------------------------------------------------------ C12 calibration
+    if a.calibration:
+        check_calibration(rep, S, a, master_dir, set(mframes), lidar_dirs,
+                          {n: m['target'] for n, m in master.items()})
 
     # ------------------------------------------------------------ C7 slow sensors
     # Bound on |delta|: half the largest gap between two samples of the sensor

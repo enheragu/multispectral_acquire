@@ -4,9 +4,9 @@
 # Runs the script with stubbed date (fixed minute), roslaunch (prints its
 # arguments), python3 (the stale node cleanup) and clock_state.sh, in a
 # temporary dataset root. No ROS needed. Checks: a session folder is never
-# reused (_2, _3, ... per rig), _CLOCK-INVALID when the clock is not
-# trustworthy, the launch file and arguments given to roslaunch, the usage
-# error without a rig.
+# reused (_2, _3, ... per rig and per prefix, calib_ in calibration mode),
+# _CLOCK-INVALID when the clock is not trustworthy, the launch file and
+# arguments given to roslaunch, the usage errors.
 set -u
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 SCRIPT="$HERE/../scripts/launch_with_timestamp.sh"
@@ -49,6 +49,26 @@ done
 rm -rf "$TMP/data/"*
 got=$(CLOCK=invalid run multispectral)
 [ "$got" = 27-11-2026_19h00m_CLOCK-INVALID ]; say $? "clock earlier than the last known-good time -> $got"
+# calibration mode: calib_<session>, its own never-reuse sequence (mult_ folders
+# of the same minute do not count, and calib_ ones do not count for mult_)
+rm -rf "$TMP/data/"*
+mkdir -p "$TMP/data/mult_27-11-2026_19h00m"
+for want in 27-11-2026_19h00m 27-11-2026_19h00m_2; do
+    got=$(run multispectral calibration_mode:=true)
+    [ "$got" = "$want" ]; say $? "multispectral calibration_mode:=true -> calib_$got (expected calib_$want)"
+    mkdir -p "$TMP/data/calib_$got"
+done
+args=$(cat "$ROSLAUNCH_ARGS")
+[ "$args" = "--sigint-timeout 35 multispectral_acquire multispectral_launch.launch session_folder:=27-11-2026_19h00m_2 calibration_mode:=true dataset_output_path:=$TMP/data --wait" ]
+say $? "calibration roslaunch arguments: $args"
+got=$(run multispectral calibration_mode:=False)
+[ "$got" = 27-11-2026_19h00m_2 ]; say $? "calibration_mode:=False -> mult_$got (expected mult_27-11-2026_19h00m_2)"
+got=$(CLOCK=invalid run multispectral calibration_mode:=1)
+[ "$got" = 27-11-2026_19h00m_CLOCK-INVALID ]; say $? "calibration with an invalid clock -> calib_$got"
+PATH="$TMP/bin:$PATH" bash "$SCRIPT" fisheye calibration_mode:=true >/dev/null 2>&1
+[ $? = 2 ]; say $? "fisheye calibration_mode:=true: error (exit 2), calibration mode is multispectral only"
+PATH="$TMP/bin:$PATH" bash "$SCRIPT" multispectral calibration_mode:=yes >/dev/null 2>&1
+[ $? = 2 ]; say $? "calibration_mode:=yes: error (exit 2)"
 PATH="$TMP/bin:$PATH" bash "$SCRIPT" >/dev/null 2>&1
 [ $? = 2 ]; say $? "no rig: usage error (exit 2)"
 [ $fails -eq 0 ] && echo "RESULT: PASS" || echo "RESULT: FAIL ($fails)"

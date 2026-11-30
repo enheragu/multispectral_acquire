@@ -25,6 +25,21 @@
   <arg name="fov_v_min_deg"/>
   <arg name="fov_v_max_deg"/>
 
+  <!-- Calibration mode, set by multispectral_launch.launch (docs/dataset.md "Calibration
+       mode"). Nothing below changes in normal mode: every calibration parameter is set
+       only if calibration_mode.
+       - LiDAR: no crop nodes; the store handlers take the uncropped ouster/*_sync, and
+         buffer_ouster_sync also publishes the scans between two paired ones as
+         <frame>_<n> (at most calib_lidar_store_max_hz; the cap is applied there, the
+         store handlers store whatever arrives).
+       - LWIR: also stores the frames between two paired ones as <frame>_<n>, at most
+         calib_lwir_store_max_hz.
+       - calib_store_raw: pixels as .npy instead of PNG (visible, LWIR, LiDAR images). -->
+  <arg name="calibration_mode"/>
+  <arg name="calib_lidar_store_max_hz"/>
+  <arg name="calib_lwir_store_max_hz"/>
+  <arg name="calib_store_raw"/>
+
   <!-- Additional topics -->
   <arg name="gnss_topic" default="/gnss/fix"/>
   <arg name="odom_topic" default="/odometry/combined"/>
@@ -62,6 +77,7 @@
     <param name="data_topic" value="visible_camera/image_with_metadata"/>
     <param name="output_path" value="$(arg output_path)/visible"/>
     <param name="recording_control_topic" value="$(arg recording_control_topic)"/>
+    <param name="store_raw" value="$(arg calib_store_raw)" if="$(arg calibration_mode)"/>
   </node>
 
   <!-- LWIR camera buffer (synced with visible as main reference) -->
@@ -84,6 +100,9 @@
          stamp (docs/camera_drivers.md) -->
     <param name="max_time_diff_arrival" value="0.1"/>
     <param name="arrival_latency_sec" value="0.03"/>
+    <param name="calibration_mode" value="true" if="$(arg calibration_mode)"/>
+    <param name="store_max_hz" value="$(arg calib_lwir_store_max_hz)" if="$(arg calibration_mode)"/>
+    <param name="store_raw" value="$(arg calib_store_raw)" if="$(arg calibration_mode)"/>
     <!-- Paired by its stamp: the A68 metadata exposure_time is not a real
          exposure (frame-period fallback), so no ~sample_exposure_centre; a measured
          constant can be set with ~sample_time_offset_sec -->
@@ -128,6 +147,8 @@
     <param name="fov_h_max_deg" value="$(arg fov_h_max_deg)"/>
     <param name="fov_v_min_deg" value="$(arg fov_v_min_deg)"/>
     <param name="fov_v_max_deg" value="$(arg fov_v_max_deg)"/>
+    <param name="calibration_mode" value="true" if="$(arg calibration_mode)"/>
+    <param name="store_max_hz" value="$(arg calib_lidar_store_max_hz)" if="$(arg calibration_mode)"/>
   </node>
 
   <!-- ========================================================================== -->
@@ -136,61 +157,77 @@
   <!-- No main_topic = auto store_all mode -->
   <!-- img_name is extracted from frame_id (set by buffer_sync, preserved by crop) -->
   <!-- The sync provenance (yaml 'sync' key) comes from ~sync_info of the pairing handler -->
+  <!-- Calibration mode: no crop nodes, they take the uncropped ouster/*_sync and
+       republish it under the normal-mode name (the GUI preview subscribes by name) -->
   <!-- ========================================================================== -->
 
   <!-- LIDAR Range Image cropped: store -->
   <node pkg="multispectral_acquire" type="buffer_handler_node.py" name="buffer_range_store" output="screen"
         respawn="true" respawn_delay="3">
     <param name="handler_type" value="simple_image"/>
-    <param name="data_topic" value="ouster/range_image_sync_cropped"/>
+    <param name="data_topic" value="ouster/range_image_sync_cropped" unless="$(arg calibration_mode)"/>
+    <param name="data_topic" value="ouster/range_image_sync" if="$(arg calibration_mode)"/>
+    <param name="sync_topic" value="ouster/range_image_sync_cropped_sync" if="$(arg calibration_mode)"/>
     <!-- pairing provenance of each frame, published by buffer_ouster_sync -->
     <param name="sync_info_topic" value="buffer_ouster_sync/sync_info"/>
     <param name="output_path" value="$(arg output_path)/lidar_range"/>
     <param name="recording_control_topic" value="$(arg recording_control_topic)"/>
     <param name="frame_record_topic" value="$(arg frame_record_topic)"/>
+    <param name="store_raw" value="$(arg calib_store_raw)" if="$(arg calibration_mode)"/>
   </node>
 
   <!-- LIDAR Reflectivity Image cropped: store -->
   <node pkg="multispectral_acquire" type="buffer_handler_node.py" name="buffer_reflec_store" output="screen"
         respawn="true" respawn_delay="3">
     <param name="handler_type" value="simple_image"/>
-    <param name="data_topic" value="ouster/reflec_image_sync_cropped"/>
+    <param name="data_topic" value="ouster/reflec_image_sync_cropped" unless="$(arg calibration_mode)"/>
+    <param name="data_topic" value="ouster/reflec_image_sync" if="$(arg calibration_mode)"/>
+    <param name="sync_topic" value="ouster/reflec_image_sync_cropped_sync" if="$(arg calibration_mode)"/>
     <!-- pairing provenance of each frame, published by buffer_ouster_sync -->
     <param name="sync_info_topic" value="buffer_ouster_sync/sync_info"/>
     <param name="output_path" value="$(arg output_path)/lidar_reflec"/>
     <param name="recording_control_topic" value="$(arg recording_control_topic)"/>
     <param name="frame_record_topic" value="$(arg frame_record_topic)"/>
+    <param name="store_raw" value="$(arg calib_store_raw)" if="$(arg calibration_mode)"/>
   </node>
 
   <!-- LIDAR Signal Image cropped: store -->
   <node pkg="multispectral_acquire" type="buffer_handler_node.py" name="buffer_signal_store" output="screen"
         respawn="true" respawn_delay="3">
     <param name="handler_type" value="simple_image"/>
-    <param name="data_topic" value="ouster/signal_image_sync_cropped"/>
+    <param name="data_topic" value="ouster/signal_image_sync_cropped" unless="$(arg calibration_mode)"/>
+    <param name="data_topic" value="ouster/signal_image_sync" if="$(arg calibration_mode)"/>
+    <param name="sync_topic" value="ouster/signal_image_sync_cropped_sync" if="$(arg calibration_mode)"/>
     <!-- pairing provenance of each frame, published by buffer_ouster_sync -->
     <param name="sync_info_topic" value="buffer_ouster_sync/sync_info"/>
     <param name="output_path" value="$(arg output_path)/lidar_signal"/>
     <param name="recording_control_topic" value="$(arg recording_control_topic)"/>
     <param name="frame_record_topic" value="$(arg frame_record_topic)"/>
+    <param name="store_raw" value="$(arg calib_store_raw)" if="$(arg calibration_mode)"/>
   </node>
 
   <!-- LIDAR Near-IR Image cropped: store -->
   <node pkg="multispectral_acquire" type="buffer_handler_node.py" name="buffer_nearir_store" output="screen"
         respawn="true" respawn_delay="3">
     <param name="handler_type" value="simple_image"/>
-    <param name="data_topic" value="ouster/nearir_image_sync_cropped"/>
+    <param name="data_topic" value="ouster/nearir_image_sync_cropped" unless="$(arg calibration_mode)"/>
+    <param name="data_topic" value="ouster/nearir_image_sync" if="$(arg calibration_mode)"/>
+    <param name="sync_topic" value="ouster/nearir_image_sync_cropped_sync" if="$(arg calibration_mode)"/>
     <!-- pairing provenance of each frame, published by buffer_ouster_sync -->
     <param name="sync_info_topic" value="buffer_ouster_sync/sync_info"/>
     <param name="output_path" value="$(arg output_path)/lidar_nearir"/>
     <param name="recording_control_topic" value="$(arg recording_control_topic)"/>
     <param name="frame_record_topic" value="$(arg frame_record_topic)"/>
+    <param name="store_raw" value="$(arg calib_store_raw)" if="$(arg calibration_mode)"/>
   </node>
 
   <!-- PointCloud cropped: store -->
   <node pkg="multispectral_acquire" type="buffer_handler_node.py" name="buffer_pointcloud_store" output="screen"
         respawn="true" respawn_delay="3">
     <param name="handler_type" value="pointcloud"/>
-    <param name="data_topic" value="ouster/points_sync_cropped"/>
+    <param name="data_topic" value="ouster/points_sync_cropped" unless="$(arg calibration_mode)"/>
+    <param name="data_topic" value="ouster/points_sync" if="$(arg calibration_mode)"/>
+    <param name="sync_topic" value="ouster/points_sync_cropped_sync" if="$(arg calibration_mode)"/>
     <!-- pairing provenance of each frame, published by buffer_ouster_sync -->
     <param name="sync_info_topic" value="buffer_ouster_sync/sync_info"/>
     <param name="output_path" value="$(arg output_path)/lidar_pointcloud"/>

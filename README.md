@@ -2,6 +2,11 @@
 
 Generic metapackage for **synchronized multi-sensor data acquisition** on mobile robots. The drivers, the buffer synchronization pipeline, the storage system and the web GUI are configured through ROS parameters and launch files, so any combination of cameras and sensors can be assembled.
 
+<p align="center">
+  <img src="media/night_visible_lwir_lidar.gif" alt="Real night capture: visible, LWIR and LiDAR reflectivity frames side by side"/>
+  <br/><sub>Real night capture, 30 November 2026: visible | LWIR | LiDAR reflectivity of the same synchronized frames (1 Hz, played 2.5× faster).</sub>
+</p>
+
 | Package | Description |
 |---------|-------------|
 | [multispectral_acquire](multispectral_acquire/) | Camera drivers (Basler, FLIR), timestamp synchronization, buffer/storage pipeline, FOV crop |
@@ -248,7 +253,8 @@ The camera drivers use a **two-layer architecture**: `core/` (pure C++, ROS-inde
 ### Multispectral GUI (desktop view, with LIDAR displayed)
 
 <p align="center">
-  <img src="media/gui_multispectral_desktop_dark.png" width="700" alt="Multispectral GUI, desktop, dark theme"/>
+  <img src="media/gui_multispectral_desktop_dark.png" width="700" alt="Multispectral GUI, desktop, dark theme, real night capture"/>
+  <br/><sub>Real night capture, 30 November 2026.</sub>
 </p>
 
 The GUI is responsive — works on desktop and mobile. See [multispectral_acquire_gui/README.md](multispectral_acquire_gui/README.md) for all views.

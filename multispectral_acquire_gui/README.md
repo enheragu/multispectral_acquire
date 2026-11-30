@@ -80,13 +80,12 @@ python3 multispectral_acquire_gui/test/smoke_test_gui.py -v
 
 ## Screenshots
 
-Multispectral rig (dark and light theme), Fisheye rig and a phone (the animation scrolls the page; click it for the full-height capture):
+Multispectral rig with real captures of 30 November 2026: night (dark theme, phone) and afternoon (light theme). The Fisheye rig's page has the same layout.
 
 <p align="center">
-  <img src="../media/gui_multispectral_desktop_dark.png" width="48%" alt="Multispectral GUI, desktop, dark theme"/>
-  <img src="../media/gui_multispectral_desktop_light.png" width="48%" alt="Multispectral GUI, desktop, light theme"/>
-  <img src="../media/gui_fisheye_desktop_dark.png" width="64%" align="top" alt="Fisheye GUI, desktop, dark theme"/>
-  <a href="../media/gui_multispectral_phone_dark.png"><img src="../media/gui_multispectral_phone_dark.gif" width="30%" alt="Multispectral GUI on a phone, scrolling"/></a>
+  <img src="../media/gui_multispectral_desktop_dark.png" width="48%" alt="Multispectral GUI, desktop, dark theme, real night capture"/>
+  <img src="../media/gui_multispectral_desktop_light.png" width="48%" alt="Multispectral GUI, desktop, light theme, real afternoon capture"/>
+  <img src="../media/gui_multispectral_phone_dark.png" width="28%" alt="Multispectral GUI on a phone, full page, real night capture"/>
 </p>
 
 ## Dependencies

@@ -248,7 +248,7 @@ The camera drivers use a **two-layer architecture**: `core/` (pure C++, ROS-inde
 ### Multispectral GUI (desktop view, with LIDAR displayed)
 
 <p align="center">
-  <img src="media/desktop_lidar.png" width="700"/>
+  <img src="media/gui_multispectral_desktop_dark.png" width="700" alt="Multispectral GUI, desktop, dark theme"/>
 </p>
 
 The GUI is responsive — works on desktop and mobile. See [multispectral_acquire_gui/README.md](multispectral_acquire_gui/README.md) for all views.

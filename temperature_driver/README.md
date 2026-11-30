@@ -1,25 +1,25 @@
 # temperature_driver
 
-ROS driver for DHT22 temperature/humidity sensor connected via a NodeMCU (ESP8266) board over USB serial.
+ROS 2 driver for a DHT22 temperature/humidity sensor read by a NodeMCU (ESP8266) board over USB serial.
 
-## Hardware Setup
+## Hardware setup
 
-- **Sensor**: DHT22 (AM2302) — temperature + humidity
-- **Board**: NodeMCU / ESP8266
-- **Connection**: USB serial (default baud rate: 74880)
+- **Sensor**: DHT22 (AM2302), temperature and relative humidity, data pin on GPIO 4 (`DHTPIN 4` in the firmware)
+- **Board**: NodeMCU (ESP8266)
+- **Connection**: USB serial at 74880 baud
 
 ### Firmware (PlatformIO)
 
-The `dht22_PIO/` folder contains the PlatformIO project for the NodeMCU firmware.
+`dht22_PIO/` holds the PlatformIO project of the NodeMCU firmware (`src/dht_driver.ino`, environment `nodemcuv2`). About once per second it reads the sensor and prints `{temperature:<°C>, humidity:<%>}`, or `ERROR: Fail reading DHT22` when the reading fails.
 
-**Requirements**:
-- PlatformIO toolchain
-- Adafruit "DHT Sensor Library"
-- ESP8266 board support (add `http://arduino.esp8266.com/stable/package_esp8266com_index.json` in Arduino IDE → File → Preferences → Extra Board Manager URLs, then install ESP8266)
+Requirements:
+- PlatformIO, which installs the `espressif8266` platform itself
+- Adafruit "DHT sensor library" and "Adafruit Unified Sensor" (`lib_deps` in `platformio.ini`)
+- With the Arduino IDE instead: ESP8266 board support (add `http://arduino.esp8266.com/stable/package_esp8266com_index.json` in File → Preferences → Additional Board Manager URLs, then install ESP8266)
 
-## ROS Node
+## ROS node
 
-`scripts/dht22_node.py` — Detects USB port automatically and publishes sensor readings.
+`scripts/dht22_node.py` (node `dht22`) reads the serial lines and publishes each reading on `/dht22/data` (`~/data`), stamped with the host time at reception. Without a configured port it looks for a USB serial chip common on ESP8266 boards (CH340, CP2102, FTDI FT232, CH9102) and then in `dmesg`. After a serial error it reconnects every `retry_interval` seconds; lines with `ERROR` are logged as warnings and not published.
 
 ### Launch
 
@@ -27,14 +27,14 @@ The `dht22_PIO/` folder contains the PlatformIO project for the NodeMCU firmware
 ros2 launch temperature_driver dht22.launch.py
 ```
 
-**Parameters** (in `launch/dht22.launch.py`):
-| Parameter | Default | Description |
-|-----------|---------|-------------|
+| Launch argument | Default | Description |
+|-----------------|---------|-------------|
 | `port` | `$DHT22_PORT` (empty → auto-detect) | USB serial port |
-| `baudrate` | `74880` | Serial baud rate |
-| `frame_id` | `dht22_link` | TF frame ID |
-| `retry_interval` | `5.0` | Seconds between reconnect attempts |
+| `baudrate` | `74880` | serial baud rate |
+| `frame_id` | `dht22_link` | `frame_id` of the messages |
+
+The launch also sets the node parameter `retry_interval` to `5.0` s. On HITOS, `hitos_setup/launch/sensors.launch.py` passes `port` from `HITOS_DHT22_PORT` (default `/dev/ttyUSB0`).
 
 ### Message
 
-`msg/TemperatureHumidity.msg` — Custom message with temperature (°C) and relative humidity (%).
+`msg/TemperatureHumidity.msg`: `std_msgs/Header header`, `float32 temperature` (°C) and `float32 humidity` (relative humidity, %).

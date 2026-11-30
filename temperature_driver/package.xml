@@ -1,7 +1,7 @@
 <?xml version="1.0"?>
 <package format="2">
   <name>temperature_driver</name>
-  <version>1.0.1</version>
+  <version>1.0.2</version>
   <description>ROS driver for ESP8266 DHT22 temperature and humidity sensor</description>
 
   <maintainer email="admin@eeha.es">EEHA</maintainer>

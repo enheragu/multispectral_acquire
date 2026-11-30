@@ -4,6 +4,9 @@ Note: the version is defined in the `<version>` tag of each `package.xml` of thi
 
 Versioning note: semantic versioning. Minor releases mark visible feature jumps; patch releases cover bugfixes and maintenance updates, including docs/help polish that does not change behavior. Renamed packages, topics, services or launch arguments count as breaking changes. Versions prior to 1.0.0 were reconstructed from the git history of the ROS 1 line, each pinned to the last commit of its version.
 
+## [1.0.2](https://github.com/enheragu/multispectral_acquire/tree/v1.0.2) - 2026-11-30
+- Docs: the README shows real captures (night, 30 November 2026): the GUI with the visible, LWIR and LiDAR images, and a motion GIF of the three sensors.
+
 ## [1.0.1](https://github.com/enheragu/multispectral_acquire/tree/v1.0.1) - 2026-11-30
 - Bugfix: after a calibration session, the next normal session still stored raw .npy pixels and frames between the paired ones, under a `mult_` name: settings of the previous launch survived. Each capture now starts from clean settings, and a check flags a normal session with calibration files.
 - Feature: `npy_to_png.py` converts the .npy pixels of a session (calibration mode) to the PNG of normal mode, losslessly.

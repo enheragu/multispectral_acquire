@@ -76,7 +76,7 @@ The metadata node does not create the dataset root: on an unmounted disk it crea
 
 ## Software and device versions
 
-Every node of this repository logs one INFO line at start-up with the software it runs, e.g. `[BufferHandler] multispectral_acquire 1.0.0 (v1.0.0-2-gabc1234-dirty, ros1-hitos-backport)`: `<package.xml version> (<git describe --tags --always>[-dirty], <branch>)` of the checkout ROS resolved the package to (`multispectral_acquire.version_info`, C++: `src/ros_utils/package_version.h`).
+Every node of this repository logs one INFO line at start-up with the software it runs, e.g. `[BufferHandler] multispectral_acquire 1.0.0 (v1.0.0-2-gabc1234-dirty, ros1)`: `<package.xml version> (<git describe --tags --always>[-dirty], <branch>)` of the checkout ROS resolved the package to (`multispectral_acquire.version_info`, C++: `src/ros_utils/package_version.h`).
 
 The metadata node collects the same for the whole toolchain:
 

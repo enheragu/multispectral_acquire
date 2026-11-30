@@ -95,6 +95,7 @@ if(CATKIN_ENABLE_TESTING)
   catkin_add_gtest(test_timestamp_calibration test/test_timestamp_calibration.cpp)
   catkin_add_nosetests(test/test_sync_core.py)
   catkin_add_nosetests(test/test_cleanup_stale_nodes.py)
+  catkin_add_nosetests(test/test_check_capture.py)
 endif()
 
 # Install the nodes and tools in scripts/

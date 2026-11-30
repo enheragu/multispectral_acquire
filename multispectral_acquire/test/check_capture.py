@@ -16,9 +16,25 @@ clouds (C11), .npy pixels, intermediate files <frame>_<n> and storage rate
 caps (C12; caps from --caps or session_info.yaml). A normal session must
 hold PNG pixels and paired frames only (C13).
 
+Two things the sensors do are reported but not failed:
+- C6, partial scans: a LiDAR scan whose crop-box sweep span is more than
+  PARTIAL_SPAN_MS shorter than the median (packets lost inside the box: its
+  centre is at least 0.5 ms off). The offset statistics use the complete
+  scans; C6 fails only when more than PARTIAL_MAX_FRACTION of the measured
+  scans are partial (one is always tolerated).
+- C7, sensor gaps: a slow sensor (GNSS, DHT22, odometry, IMU) paired beyond
+  the bound because it had no closer sample (a lost 1 Hz GNSS epoch). The
+  sensor's samples are taken from its log (gnss_nmea/sentences.csv,
+  imu_*/samples.csv) and from the samples stored for every frame; the frame
+  passes if none of them is closer to its target and there is a known sample
+  on each side of the target. A known closer sample is a mis-pairing (FAIL),
+  and so is a frame with no known sample on one side of its target.
+
 Exit code: 0 if no check failed, 1 otherwise.
 """
 import argparse
+import bisect
+import csv
 import glob
 import json
 import math
@@ -36,6 +52,8 @@ except AttributeError:
 
 MS = 1e6
 LIDAR = ['lidar_pointcloud', 'lidar_range', 'lidar_reflec', 'lidar_signal', 'lidar_nearir']
+PARTIAL_SPAN_MS = 1.0         # C6: a scan this much shorter than the median span is partial
+PARTIAL_MAX_FRACTION = 0.01   # C6: more partial scans than this fraction (and more than one) fail
 
 
 def load(path):
@@ -57,6 +75,59 @@ def stats(v, unit='ms', scale=MS):
         return 'n/a'
     v = [x / scale for x in v]
     return 'min %.1f med %.1f max %.1f %s (n=%d)' % (min(v), statistics.median(v), max(v), unit, len(v))
+
+
+def logged_samples(S, folder, stored):
+    """Header stamps [ns] of every sample a slow sensor's CSV log holds, and the
+    log's name; (set(), None) without a usable log. GNSS: the sentence type
+    whose stamps are the stored fix stamps (the driver stamps a fix with the
+    stamp of its GGA line); stored: header stamps of the stored frames."""
+    if folder == 'gnss':
+        path, what = os.path.join(S, 'gnss_nmea', 'sentences.csv'), 'gnss_nmea/sentences.csv'
+    elif folder.startswith('imu_'):
+        path, what = os.path.join(S, folder, 'samples.csv'), folder + '/samples.csv'
+    else:
+        return set(), None
+    by_type = {}
+    try:
+        with open(path, newline='') as f:
+            rd = csv.reader(f)
+            head = next(rd)
+            i_t, i_src = head.index('header_stamp_ns'), head.index('time_source')
+            i_s = head.index('sentence') if 'sentence' in head else None
+            for r in rd:
+                if len(r) != len(head) or r[i_src] != 'header':
+                    continue
+                kind = r[i_s][3:6] if i_s is not None else ''
+                by_type.setdefault(kind, set()).add(int(r[i_t]))
+    except (OSError, StopIteration, ValueError):
+        return set(), None
+    if not by_type:
+        return set(), None
+    kind = max(by_type, key=lambda k: len(by_type[k] & stored))
+    if not by_type[kind] & stored:
+        return set(), None        # not the stamps of the stored samples (e.g. GNSS-time fix stamps)
+    return by_type[kind], what + (' %s rows' % kind if kind else '')
+
+
+def sensor_gap(samples, sync, tol_ns=1000):
+    """Why a follower sample is farther from its master target than the bound.
+    samples: sorted pairing times [ns] of the sensor's known samples. Returns
+    ('gap', before, after): no known sample is closer to the target than the
+    stored one and known samples bracket the target (before <= target < after);
+    ('closer', t, None): the known sample t is closer (a mis-pairing);
+    ('unknown', before, after): no known sample on one side of the target."""
+    target, got = sync['target_ns'], sync['matched_stamp_ns']
+    i = bisect.bisect_right(samples, target)
+    before = samples[i - 1] if i else None
+    after = samples[i] if i < len(samples) else None
+    near = [t for t in (before, after) if t is not None]
+    best = min(near, key=lambda t: abs(t - target)) if near else None
+    if best is not None and abs(best - target) < abs(got - target) - tol_ns:
+        return 'closer', best, None
+    if before is None or after is None:
+        return 'unknown', before, after
+    return 'gap', before, after
 
 
 class Report:
@@ -244,12 +315,15 @@ def main():
             rows[n] = y
         return rows
 
-    def check_follower_common(cid, folder, rows, max_abs_ms, extra=''):
+    def check_follower_common(cid, folder, rows, max_abs_ms, extra='', known_samples=None):
+        """known_samples: callable -> (sorted pairing times of the sensor's known
+        samples, where they come from); a delta beyond the bound with no closer
+        known sample is then a sensor gap, reported and not failed."""
         if not rows:
             rep.add(cid, 'FAIL' if os.path.isdir(os.path.join(S, folder)) or folder in (follower_dir,) else 'SKIP',
                     '%s: no files' % folder)
             return []
-        deltas, bad = [], []
+        deltas, bad, gaps, known = [], [], [], []
         want_src = 'arrival' if folder in expect_arrival else 'header'
         for n, y in rows.items():
             sync = y.get('sync') or {}
@@ -268,12 +342,42 @@ def main():
             if d is not None:
                 deltas.append(d)
                 if abs(d) > max_abs_ms * MS:
-                    bad.append((n, 'delta %.1f ms' % (d / MS)))
+                    why = None
+                    if known_samples is not None and None not in (sync.get('target_ns'), sync.get('matched_stamp_ns')):
+                        if not known:
+                            known.append(known_samples())
+                        why, t0, t1 = sensor_gap(known[0][0], sync)
+                    if why is None:
+                        bad.append((n, 'delta %.1f ms' % (d / MS)))
+                    elif why == 'gap':
+                        gaps.append('%s %+.1f ms (samples %.2f s apart)' % (n, d / MS, (t1 - t0) / 1e9))
+                    elif why == 'closer':
+                        bad.append((n, 'delta %.1f ms, a sample %.1f ms from the target exists'
+                                    % (d / MS, (t0 - sync['target_ns']) / MS)))
+                    else:
+                        bad.append((n, 'delta %.1f ms, no known sample %s the target'
+                                    % (d / MS, 'before' if t0 is None else 'after')))
+        if gaps:
+            extra += ('; %d beyond the bound with no closer sample (sensor gaps, samples from %s): %s'
+                      % (len(gaps), known[0][1], ', '.join(gaps[:5]) + (' ...' if len(gaps) > 5 else '')))
         rep.check(cid, not bad,
                   '%s: %d/%d frames, |delta| <= %.1f ms, time_source %s: delta %s%s%s'
                   % (folder, len(rows), len(master), max_abs_ms, want_src, stats(deltas), extra,
                      (' BAD %s' % bad[:4]) if bad else ''))
         return deltas
+
+    def slow_samples(folder, rows):
+        """Pairing times of every known sample of a slow sensor: the stored ones
+        and, while it is paired by header stamp, its CSV log."""
+        syncs = [y.get('sync') or {} for y in rows.values()]
+        times = {s['matched_stamp_ns'] for s in syncs if s.get('matched_stamp_ns') is not None}
+        where = 'the stored frames'
+        if all(s.get('time_source') == 'header' for s in syncs):
+            logged, what = logged_samples(S, folder, times)
+            if what:
+                times |= logged
+                where = '%s and the stored frames' % what
+        return sorted(times), where
 
     # ------------------------------------------------------------ C2 LWIR / rear
     frows = follower_rows(follower_dir)
@@ -300,7 +404,7 @@ def main():
         expect_arrival.update(lidar_dirs)
     deltas = check_follower_common('C4', 'lidar_pointcloud', lrows['lidar_pointcloud'], lmax)
     if a.rig == 'multispectral':
-        bad, complete, offsets, spans = [], 0, [], []
+        bad, complete, offsets, spans = [], 0, {}, {}
         names = sorted(set().union(*[set(r) for r in lrows.values()]))
         for n in names:
             scans = {}
@@ -312,9 +416,9 @@ def main():
                 scans[d] = (sync.get('scan_stamp_ns'), y.get('timestamp'))
                 if d == 'lidar_pointcloud':
                     if sync.get('scan_offset_ns') is not None:
-                        offsets.append(sync['scan_offset_ns'])
+                        offsets[n] = sync['scan_offset_ns']
                     if sync.get('fov_t_min_ns') is not None:
-                        spans.append(sync['fov_t_max_ns'] - sync['fov_t_min_ns'])
+                        spans[n] = sync['fov_t_max_ns'] - sync['fov_t_min_ns']
                     if sync.get('products_missing'):
                         bad.append((n, 'missing', sync['products_missing']))
             stamps = set(v for pair in scans.values() for v in pair)
@@ -326,13 +430,27 @@ def main():
                   'LiDAR: %d frames, %d with all 5 products, all products of a frame share one scan stamp '
                   '(sync.scan_stamp_ns == each product stamp)%s'
                   % (len(names), complete, (' BAD %s' % bad[:3]) if bad else ''))
-        ok_off = bool(offsets) and (max(offsets) - min(offsets)) < 1e6
-        if a.expect_offset_ms is not None and offsets:
-            ok_off = ok_off and abs(statistics.median(offsets) / MS - a.expect_offset_ms) <= a.offset_tol_ms
+        # A partial scan (packets lost inside the crop box, e.g. a 3.9 ms span
+        # instead of 7.6 ms in a night session) moves its sweep centre: it is
+        # reported and left out of the offset statistics; C6 fails only when
+        # partial scans are more than PARTIAL_MAX_FRACTION of the measured ones.
+        med_span = statistics.median(spans.values()) if spans else None
+        partial = {n for n, s in spans.items() if s < med_span - PARTIAL_SPAN_MS * MS}
+        allowed = max(1, int(PARTIAL_MAX_FRACTION * len(spans)))
+        complete_spans = [s for n, s in spans.items() if n not in partial]
+        offs = [o for n, o in offsets.items() if n not in partial]
+        ok_off = bool(offs) and (max(offs) - min(offs)) < 1e6 and len(partial) <= allowed
+        if a.expect_offset_ms is not None and offs:
+            ok_off = ok_off and abs(statistics.median(offs) / MS - a.expect_offset_ms) <= a.offset_tol_ms
         rep.check('C6', ok_off,
-                  'LiDAR scan-centre offset %s; crop-box sweep span %s%s'
-                  % (stats(offsets), stats(spans),
-                     (' (expected %.2f ms)' % a.expect_offset_ms) if a.expect_offset_ms is not None else ''))
+                  'LiDAR scan-centre offset %s; crop-box sweep span %s%s%s'
+                  % (stats(offs), stats(complete_spans),
+                     (' (expected %.2f ms)' % a.expect_offset_ms) if a.expect_offset_ms is not None else '',
+                     ('; partial scans (span < median - %.1f ms, at most %d allowed): %d of %d, %s'
+                      % (PARTIAL_SPAN_MS, allowed, len(partial), len(spans),
+                         ', '.join('%s span %.1f offset %.1f ms' % (n, spans[n] / MS, offsets.get(n, 0) / MS)
+                                   for n in sorted(partial)[:5]) + (' ...' if len(partial) > 5 else '')))
+                     if partial else ''))
 
     # ------------------------------------------------------------ C11 lossless clouds
     POINTFIELD = {1: 'i1', 2: 'u1', 3: 'i2', 4: 'u2', 5: 'i4', 6: 'u4', 7: 'f4', 8: 'f8'}
@@ -401,6 +519,9 @@ def main():
     # (the closest sample can be that far) + 20 ms. The gaps come from the
     # ground truth when given (a real bag: a 1 Hz DHT22 has gaps up to ~1.1 s),
     # otherwise half the nominal period + 10 ms, and 0.6 s for the 1 Hz sensors.
+    # A frame beyond the bound is a sensor gap, not a failure, when no known
+    # sample was closer to its target (2026-11-30 outdoor session: one GNSS
+    # frame at -612 ms, the GGA lines around its target 1.61 s apart).
     truth_kind = {'gnss': 'gnss', 'dht22': 'dht22', 'odom': 'odom', 'imu_um7': 'um7', 'imu_ouster': 'ouster_imu'}
     for folder, rate in slow:
         rows = follower_rows(folder)
@@ -414,7 +535,8 @@ def main():
             if gaps:
                 bound = max(gaps) / 2 + 20.0
         check_follower_common('C7', folder, rows, bound, extra=' (bound from %s)' % ('sample gaps' if truth else
-                                                                                   'nominal period'))
+                                                                                   'nominal period'),
+                              known_samples=lambda f=folder, r=rows: slow_samples(f, r))
 
     # ------------------------------------------------------------ C10 complete or absent
     # A frame is either in every sensor folder or in none. A follower file

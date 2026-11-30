@@ -66,8 +66,8 @@ bool ptp_supported = false;
 bool force_disable_ptp = false;  // Set true to force manual calibration even if PTP available
 int64_t max_exposure_time = 100000; // in microseconds (100 ms cap to limit motion blur; docs/camera_drivers.md)
 // Ceiling of the auto gain, in the camera's raw units of GainSelector All
-// (acA1600-60gc: 0..95, analog + digital). 95 = no ceiling yet; it is chosen
-// from night images, where the gain is recorded per frame.
+// (acA1600-60gc: 0..95, analog + digital). 95 = no ceiling: at night a lower one
+// only darkens what is lit, the unlit areas hold no signal (docs/camera_drivers.md).
 int64_t max_gain_raw = 95;
 bool pylon_initialized = false;      // PylonInitialize() called and not yet terminated
 

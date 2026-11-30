@@ -4,6 +4,9 @@ Note: the version is defined in the `<version>` tag of each `package.xml` of thi
 
 Versioning note: semantic versioning. Minor releases mark visible feature jumps; patch releases cover bugfixes and maintenance updates, including docs/help polish that does not change behavior. Renamed packages, topics, services or launch arguments count as breaking changes. Versions prior to 1.0.0 were reconstructed from the git history of the ROS 1 line, each pinned to the last commit of its version.
 
+## [1.0.0](https://github.com/enheragu/multispectral_acquire/tree/v1.0.0) - 2026-11-30
+- Feature: calibration mode for the camera-LiDAR calibration, as on HITOS: the whole LiDAR cloud and images instead of the camera crop, also the frames between the paired ones at a capped rate, pixels stored raw (.npy) to spare the CPU, and sessions named `calib_`.
+
 ## [0.9.0](https://github.com/enheragu/multispectral_acquire/tree/v0.9.0) - 2026-11-30
 
 ROS 1 port of the HITOS improvements: a trusted time base, every sensor aligned to the visible camera and a dataset that records how each file was captured.

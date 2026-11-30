@@ -1,0 +1,68 @@
+<launch>
+  <!-- Session services of one capture rig: the recording switch, session metadata
+       files and the dataset disk monitor. Include it INSIDE the rig group (ns
+       Multispectral / Fisheye), like the buffer handler launch files; the nodes take
+       the rig namespace:
+         /<rig>/recording_control/set_recording (std_srvs/SetBool: recording on/off)
+         /<rig>/session_metadata/software (latched JSON: software and device versions)
+         /<rig>/storage_monitor/{disk_writable,storage_status,storage_info}
+       If they fail they respawn and never stop the capture. See README_session_services.md. -->
+
+  <!-- Session folder, e.g. $(arg dataset_output_path)/mult_$(arg session_folder) -->
+  <arg name="output_path"/>
+  <!-- Recording switch of the rig (latched std_msgs/Bool, published only by recording_control) -->
+  <arg name="recording_control_topic" default="/Multispectral/recording_enabled"/>
+  <!-- Latched std_msgs/String time domain of each camera, relative to the rig namespace -->
+  <arg name="camera_time_domain_topics" default="[visible_camera/time_domain, lwir_camera/time_domain]"/>
+  <!-- Dataset disk: root folder of all sessions and the mount point it must live on -->
+  <arg name="dataset_root"/>
+  <arg name="mount_point" default="/media/administrator/data"/>
+  <!-- Ouster: metadata from /ouster/get_metadata and PTP state from its HTTP API -->
+  <arg name="ouster_enabled" default="true"/>
+  <arg name="ouster_ptp_url" default="http://169.254.252.240/api/v1/time/ptp"/>
+  <!-- Software and device versions (session_info.yaml `toolchain`, `software`, `devices`; latched
+       JSON on session_metadata/software): the ROS packages as resolved at run time, test_utils
+       (not a ROS package) by path, and the GNSS receiver. The receiver cannot be queried by the
+       capture, so gnss_receiver is a STATIC description: update it when the receiver or its
+       firmware changes. -->
+  <arg name="software_packages" default="[multispectral_acquire, multispectral_acquire_gui, temperature_driver, husky_manager, nmea_navsat_driver, ouster_ros, robot_localization]"/>
+  <arg name="test_utils_path" default="/home/administrator/eeha/test_utils"/>
+  <arg name="gnss_receiver" default="{model: Harxon TS100, hardware: TS108PRO-V1R0, firmware: V003.01.21}"/>
+  <!-- Storage monitor: probe period [s]; LOW_SPACE below low_space_gb (still writable),
+       disk_writable=false below min_free_gb so files are never truncated by a full disk.
+       The buffer handlers write nothing until it has published disk_writable. -->
+  <arg name="probe_period" default="5.0"/>
+  <arg name="low_space_gb" default="20.0"/>
+  <arg name="min_free_gb" default="1.0"/>
+
+  <!-- The only publisher of the recording switch; clients call its set_recording service.
+       recording=false: every launch (a new session) starts with recording off. roslaunch does
+       not set it again on respawn, so a respawned node keeps the current state. -->
+  <node pkg="multispectral_acquire" type="recording_control_node.py" name="recording_control"
+        output="screen" respawn="true" respawn_delay="1">
+    <param name="recording_control_topic" type="str" value="$(arg recording_control_topic)"/>
+    <param name="recording" type="bool" value="false"/>
+  </node>
+
+  <node pkg="multispectral_acquire" type="session_metadata_node.py" name="session_metadata"
+        output="screen" respawn="true" respawn_delay="5">
+    <param name="output_path" type="str" value="$(arg output_path)"/>
+    <param name="recording_control_topic" type="str" value="$(arg recording_control_topic)"/>
+    <rosparam param="camera_time_domain_topics" subst_value="true">$(arg camera_time_domain_topics)</rosparam>
+    <param name="mount_point" type="str" value="$(arg mount_point)"/>
+    <param name="ouster_enabled" type="bool" value="$(arg ouster_enabled)"/>
+    <param name="ouster_ptp_url" type="str" value="$(arg ouster_ptp_url)"/>
+    <rosparam param="software_packages" subst_value="true">$(arg software_packages)</rosparam>
+    <param name="test_utils_path" type="str" value="$(arg test_utils_path)"/>
+    <rosparam param="gnss_receiver" subst_value="true">$(arg gnss_receiver)</rosparam>
+  </node>
+
+  <node pkg="multispectral_acquire" type="storage_monitor_node.py"
+        name="storage_monitor" output="screen" respawn="true" respawn_delay="5">
+    <param name="dataset_root" type="str" value="$(arg dataset_root)"/>
+    <param name="mount_point" type="str" value="$(arg mount_point)"/>
+    <param name="period" type="double" value="$(arg probe_period)"/>
+    <param name="low_space_gb" type="double" value="$(arg low_space_gb)"/>
+    <param name="min_free_gb" type="double" value="$(arg min_free_gb)"/>
+  </node>
+</launch>

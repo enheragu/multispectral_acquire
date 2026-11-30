@@ -15,7 +15,7 @@ import serial.tools.list_ports
 import re
 from temperature_driver.msg import TemperatureHumidity
 try:
-    from multiespectral_acquire.version_info import version_line
+    from multispectral_acquire.version_info import version_line
 except ImportError as e:  # helper missing: log it, keep measuring
     def version_line(name, error=str(e)):
         return '%s (version unknown: %s)' % (name, error)

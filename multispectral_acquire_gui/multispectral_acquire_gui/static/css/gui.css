@@ -1,0 +1,169 @@
+/* Camera GUI layout (both rigs). Design tokens come from theme.css.
+   HITOS acquisition GUI layout (multispectral_acquire_gui ros2,
+   static/css/local.css): header, stats strip, image cards. Husky additions,
+   kept small: dataset disk badge, one sync pill per card, session line. */
+
+/* ── Header ──────────────────────────────────────────────────────────── */
+.header-info { flex-wrap: wrap; justify-content: flex-end; }
+
+/* ── Acquisition status badge ────────────────────────────────────────── */
+.acq-status {
+    display: inline-flex; align-items: center; gap: var(--spacing-sm);
+    padding: var(--spacing-sm) var(--spacing-md);
+    border-radius: var(--radius); border: 1px solid var(--clr-border);
+    font-size: var(--txt-sm); font-weight: var(--txt-w-medium);
+    background: transparent; color: var(--clr-muted);
+    transition: color .2s, border-color .2s;
+    white-space: nowrap; min-height: 34px;
+}
+.acq-status::before {
+    content: ''; width: 9px; height: 9px; border-radius: 50%;
+    background: var(--clr-muted); flex-shrink: 0;
+    transition: background .2s;
+}
+.acq-status[data-status="recording"]                   { color: var(--clr-success); border-color: var(--clr-success); }
+.acq-status[data-status="recording"]::before           { background: var(--clr-success); }
+.acq-status[data-status="recording-requested"]         { color: var(--clr-warning); border-color: var(--clr-warning); }
+.acq-status[data-status="recording-requested"]::before { background: var(--clr-warning); animation: pulse 1.5s infinite; }
+.acq-status[data-status="not-recording"],
+.acq-status[data-status="disconnected"]                { color: var(--clr-danger); border-color: var(--clr-danger); }
+.acq-status[data-status="not-recording"]::before,
+.acq-status[data-status="disconnected"]::before        { background: var(--clr-danger); animation: pulse 1.5s infinite; }
+
+/* ── Level colours: disk badge (header) and sync pill (card header) ──── */
+.disk-badge, .sync-pill {
+    display: inline-flex; align-items: center; gap: 5px;
+    border: 1px solid var(--clr-border); color: var(--clr-muted);
+    font-size: var(--txt-2xs); font-weight: var(--txt-w-semibold);
+    white-space: nowrap; cursor: help; letter-spacing: .03em;
+}
+.disk-badge { padding: 3px var(--spacing-md); border-radius: 4px; }
+.sync-pill  { padding: 1px var(--spacing-md); border-radius: 999px; margin-left: auto; flex-shrink: 0; }
+.sync-pill::before {
+    content: ''; width: 7px; height: 7px; border-radius: 50%; background: currentColor; flex-shrink: 0;
+}
+.disk-badge[data-level="ok"],   .sync-pill[data-level="ok"]   { color: var(--clr-success); border-color: var(--clr-success); }
+.disk-badge[data-level="warn"], .sync-pill[data-level="warn"] { color: var(--clr-warning); border-color: var(--clr-warning); }
+.disk-badge[data-level="bad"],  .sync-pill[data-level="bad"]  { color: var(--clr-danger);  border-color: var(--clr-danger);
+                                                                background: rgba(248,81,73,.12); }
+.sync-pill:focus-visible { outline: 2px solid var(--clr-ui-focus-ring); outline-offset: 1px; }
+.toast { white-space: pre-line; }   /* sync detail shown on tap (phones have no tooltips) */
+
+/* ── Acquisition buttons ─────────────────────────────────────────────── */
+.btn-acq {
+    display: inline-flex; align-items: center; gap: var(--spacing-sm);
+    padding: var(--spacing-sm) var(--spacing-lg);
+    border-radius: var(--radius); border: 1px solid transparent;
+    font-size: var(--txt-sm); font-weight: var(--txt-w-semibold); font-family: inherit;
+    cursor: pointer; transition: all .15s ease; min-height: 34px;
+    white-space: nowrap; background: transparent;
+}
+.btn-acq:disabled { opacity: .5; cursor: progress; }
+.btn-acq-start { color: var(--clr-success); border-color: var(--clr-success); }
+.btn-acq-start:hover:enabled { background: var(--clr-success); color: #0d1117; transform: translateY(-1px); }
+.btn-acq-stop  { color: var(--clr-danger); border-color: var(--clr-danger); }
+.btn-acq-stop:hover:enabled  { background: var(--clr-danger); color: #ffffff; transform: translateY(-1px); }
+
+/* ── Stats bar — grid matching the image columns ─────────────────────── */
+.stats-bar {
+    background: var(--clr-surface); border: 1px solid var(--clr-border);
+    border-radius: var(--radius); margin-bottom: var(--spacing-lg);
+    box-shadow: var(--shadow-card); overflow: hidden;
+}
+.stats-groups { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); }
+.stat-group {
+    display: flex; justify-content: space-evenly; align-items: center;
+    padding: var(--spacing-lg) var(--spacing-md);
+    gap: var(--spacing-md); min-width: 0;
+}
+.stat-group + .stat-group { border-left: 1px solid var(--clr-border); }
+
+/* Each item takes an equal share and its label may shrink (HITOS let long
+   labels overflow into the next item) */
+.stat-item  { display: flex; flex-direction: column; align-items: center; gap: 2px; flex: 1 1 0; min-width: 0; }
+.stat-label {
+    font-size: var(--txt-2xs); color: var(--clr-muted); text-transform: uppercase; letter-spacing: .05em;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%;
+}
+.stat-value { font-size: var(--txt-lg); font-weight: var(--txt-w-bold); color: var(--clr-primary); font-family: 'JetBrains Mono', 'Ubuntu Mono', monospace; }
+.stat-group:not(.flowing) .stat-hz { color: var(--clr-muted); }
+
+/* Session line: last row of the stats bar (outside the grid, which must
+   collapse its empty tracks to stay aligned with the image grid) */
+.stats-session {
+    border-top: 1px solid var(--clr-border);
+    display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px var(--spacing-md);
+    padding: var(--spacing-sm) var(--spacing-xl);
+    font-size: var(--txt-xs); color: var(--clr-muted); min-width: 0;
+}
+.session-label  { font-size: var(--txt-2xs); text-transform: uppercase; letter-spacing: .05em; }
+.session-folder { font-family: 'JetBrains Mono', 'Ubuntu Mono', monospace; color: var(--clr-text);
+                  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.session-not-written { color: var(--clr-danger); font-weight: var(--txt-w-semibold); }
+
+/* ── Camera image grid ───────────────────────────────────────────────── */
+.images-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+    gap: var(--spacing-lg);
+    margin-bottom: var(--spacing-xl);
+}
+.image-card {
+    background: var(--clr-surface); border-radius: var(--radius);
+    border: 1px solid var(--clr-border); box-shadow: var(--shadow-card);
+    overflow: hidden; display: flex; flex-direction: column;
+}
+
+/* Image card header: same visual weight as section card headers */
+.image-card-header {
+    background: var(--clr-card-header);
+    padding: var(--spacing-md) var(--spacing-lg);
+    border-bottom: 2px solid var(--clr-primary);
+    font-size: var(--txt-base); font-weight: var(--txt-w-semibold);
+    color: var(--clr-primary);
+    display: flex; align-items: center; gap: var(--spacing-md);
+}
+.stream-title { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 3em; flex: 0 1 auto; }
+.image-card-body  { padding: var(--spacing-sm); background: var(--clr-bg); flex: 1; position: relative; }
+.camera-img {
+    width: 100%; height: auto; display: block;
+    border-radius: 4px; object-fit: contain;
+    min-height: 80px; background: var(--clr-bg);
+}
+/* LiDAR images are a few dozen pixels high: keep the pixels sharp when scaled up */
+.image-card[data-stream="lidar"] .camera-img { image-rendering: pixelated; }
+.stream-stalled {
+    display: none; position: absolute; top: var(--spacing-md); left: var(--spacing-md);
+    padding: 2px var(--spacing-md); border-radius: 4px;
+    background: rgba(0,0,0,.65); color: var(--clr-warning);
+    font-size: var(--txt-xs); font-weight: var(--txt-w-semibold);
+}
+.image-card.stalled .stream-stalled { display: block; }
+
+/* ── LIDAR topic select — inline in card header ──────────────────────── */
+.topic-select-inline {
+    font-size: var(--txt-xs); padding: 2px var(--spacing-md);
+    background: var(--clr-bg); color: var(--clr-muted);
+    border: 1px solid var(--clr-border); border-radius: 4px;
+    cursor: pointer; font-family: inherit; flex: 0 100 auto; min-width: 0;
+    max-width: 180px; margin-left: auto;
+}
+.topic-select-inline + .sync-pill { margin-left: 0; }
+.topic-select-inline:focus { outline: none; border-color: var(--clr-primary); color: var(--clr-text); }
+
+/* ── Phone ───────────────────────────────────────────────────────────── */
+@media (max-width: 680px) {
+    .logo-img { height: 36px; }
+    .logo h1  { font-size: var(--txt-lg); }
+    /* the subtitle names the rig: keep it (theme.css hides it below 480 px) */
+    .logo-subtitle { display: block !important; }
+    /* disk, state and both buttons on one row */
+    .header-info { flex-wrap: nowrap; justify-content: space-between; }
+    .header-info > * { flex: 0 1 auto; justify-content: center; min-width: 0; }
+    .btn-acq { padding: var(--spacing-sm) var(--spacing-md); }
+    .btn-long { display: none; }
+    .stat-group + .stat-group { border-left: none; border-top: 1px solid var(--clr-border); }
+    .stat-group { padding: var(--spacing-md); }
+    .stats-session { padding: var(--spacing-sm) var(--spacing-md); }
+    .container { padding-bottom: 72px; }   /* room for the fixed theme toggle */
+}

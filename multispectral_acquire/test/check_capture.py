@@ -1,0 +1,431 @@
+#!/usr/bin/env python3
+"""Pairing checks on a stored multispectral_acquire session (ROS1 dataset).
+
+    check_capture.py <session_dir> [--truth truth.json] [--rig multispectral|fisheye]
+                     [--expect-arrival lidar,lwir,...] [--recording-sec S] [--only C1,C4]
+
+Works on any session written by the buffer handlers (synthetic test, bag
+replay or a real capture). It reads the per-frame yaml files, mainly their
+'sync' provenance block, and prints one PASS/FAIL/SKIP line per check with
+the numbers behind it. With --truth (ground truth written by sim_sensors.py)
+it also checks that each follower got the sample that is truly the best one.
+
+Exit code: 0 if no check failed, 1 otherwise.
+"""
+import argparse
+import glob
+import json
+import math
+import os
+import re
+import statistics
+import sys
+
+import yaml
+
+try:
+    Loader = yaml.CSafeLoader
+except AttributeError:
+    Loader = yaml.SafeLoader
+
+MS = 1e6
+LIDAR = ['lidar_pointcloud', 'lidar_range', 'lidar_reflec', 'lidar_signal', 'lidar_nearir']
+
+
+def load(path):
+    with open(path) as f:
+        return yaml.load(f, Loader=Loader)
+
+
+def frames(folder):
+    out = {}
+    for p in glob.glob(os.path.join(folder, '*.yaml')):
+        name = os.path.basename(p)[:-5]
+        if re.match(r'^\d+$', name):
+            out[name] = p
+    return out
+
+
+def stats(v, unit='ms', scale=MS):
+    if not v:
+        return 'n/a'
+    v = [x / scale for x in v]
+    return 'min %.1f med %.1f max %.1f %s (n=%d)' % (min(v), statistics.median(v), max(v), unit, len(v))
+
+
+class Report:
+    def __init__(self, only):
+        self.only = only
+        self.failed = 0
+        self.lines = []
+
+    def want(self, cid):
+        return not self.only or cid in self.only
+
+    def add(self, cid, status, text):
+        if not self.want(cid):
+            return
+        if status == 'FAIL':
+            self.failed += 1
+        line = '%-4s %-5s %s' % (cid, status, text)
+        self.lines.append(line)
+        print(line)
+
+    def check(self, cid, ok, text):
+        self.add(cid, 'PASS' if ok else 'FAIL', text)
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument('session')
+    ap.add_argument('--truth', default='')
+    ap.add_argument('--rig', default='multispectral', choices=['multispectral', 'fisheye'])
+    ap.add_argument('--expect-arrival', default='', help='folders expected with time_source: arrival')
+    ap.add_argument('--recording-sec', type=float, default=0.0, help='recording duration for CSV row counts')
+    ap.add_argument('--lwir-max-ms', type=float, default=16.7 + 3.0)
+    ap.add_argument('--lidar-max-ms', type=float, default=50.0 + 5.0)
+    ap.add_argument('--expect-offset-ms', type=float, default=None, help='expected LiDAR scan-centre offset')
+    ap.add_argument('--offset-tol-ms', type=float, default=0.5)
+    ap.add_argument('--min-frames', type=int, default=5)
+    ap.add_argument('--only', default='')
+    a = ap.parse_args()
+    S = a.session.rstrip('/')
+    rep = Report(set(x for x in a.only.split(',') if x))
+    expect_arrival = set(x for x in a.expect_arrival.split(',') if x)
+
+    master_dir = 'visible' if a.rig == 'multispectral' else 'frontal'
+    follower_dir = 'lwir' if a.rig == 'multispectral' else 'rear'
+    lidar_dirs = LIDAR if a.rig == 'multispectral' else ['lidar_pointcloud']
+    slow = [('gnss', 1.0), ('odom', 20.0), ('imu_um7', 20.0), ('imu_ouster', 100.0)]
+    if a.rig == 'multispectral':
+        slow.append(('dht22', 1.0))
+
+    truth = None
+    if a.truth:
+        with open(a.truth) as f:
+            truth = json.load(f)
+
+    # ------------------------------------------------------------ C1 master
+    mframes = frames(os.path.join(S, master_dir))
+    master = {}
+    bad = []
+    for n, p in sorted(mframes.items()):
+        y = load(p)
+        sync = y.get('sync') or {}
+        stamp = (y.get('header') or {}).get('stamp')
+        exp = y.get('exposure_time') or 0
+        master[n] = {'target': sync.get('target_ns'), 'stamp': stamp, 'exp': exp, 'y': y}
+        if sync.get('role') != 'master' or sync.get('time_source') != 'header' and master_dir not in expect_arrival:
+            bad.append((n, 'role/time_source', sync.get('role'), sync.get('time_source')))
+        elif sync.get('time_source') == 'header' and sync.get('target_ns') != stamp + exp // 2:
+            bad.append((n, 'target != stamp + exposure/2'))
+        if y.get('img_pair_name') != y.get('img_name') or y.get('img_name') != n:
+            bad.append((n, 'img_pair_name', y.get('img_pair_name')))
+    rep.check('C1', len(mframes) >= a.min_frames and not bad,
+              '%s: %d frames, sync role master, target = stamp + exposure/2, img_pair_name = img_name%s'
+              % (master_dir, len(mframes), (' BAD %s' % bad[:3]) if bad else ''))
+    if not mframes:
+        print('no master frames, nothing else to check')
+        return 1
+
+    def follower_rows(folder):
+        rows = {}
+        for n, p in sorted(frames(os.path.join(S, folder)).items()):
+            y = load(p)
+            rows[n] = y
+        return rows
+
+    def check_follower_common(cid, folder, rows, max_abs_ms, extra=''):
+        if not rows:
+            rep.add(cid, 'FAIL' if os.path.isdir(os.path.join(S, folder)) or folder in (follower_dir,) else 'SKIP',
+                    '%s: no files' % folder)
+            return []
+        deltas, bad = [], []
+        want_src = 'arrival' if folder in expect_arrival else 'header'
+        for n, y in rows.items():
+            sync = y.get('sync') or {}
+            if n not in master:
+                bad.append((n, 'no master frame'))
+                continue
+            if sync.get('master_img_name') != n:
+                bad.append((n, 'master_img_name', sync.get('master_img_name')))
+            if sync.get('target_ns') != master[n]['target']:
+                bad.append((n, 'target differs from master'))
+            if sync.get('matched_stamp_ns') is None or sync.get('delta_ns') != sync['matched_stamp_ns'] - sync['target_ns']:
+                bad.append((n, 'delta != matched - target'))
+            if sync.get('time_source') != want_src:
+                bad.append((n, 'time_source', sync.get('time_source')))
+            d = sync.get('delta_ns')
+            if d is not None:
+                deltas.append(d)
+                if abs(d) > max_abs_ms * MS:
+                    bad.append((n, 'delta %.1f ms' % (d / MS)))
+        rep.check(cid, not bad,
+                  '%s: %d/%d frames, |delta| <= %.1f ms, time_source %s: delta %s%s%s'
+                  % (folder, len(rows), len(master), max_abs_ms, want_src, stats(deltas), extra,
+                     (' BAD %s' % bad[:4]) if bad else ''))
+        return deltas
+
+    # ------------------------------------------------------------ C2 LWIR / rear
+    frows = follower_rows(follower_dir)
+    fmax = a.lwir_max_ms if a.rig == 'multispectral' else 125.0 + 5.0
+    if follower_dir in expect_arrival:
+        fmax = 100.0 if a.rig == 'multispectral' else 500.0
+    check_follower_common('C2', follower_dir, frows, fmax)
+    bad = [n for n, y in frows.items() if y.get('img_pair_name') != n]
+    own = sum(1 for n, y in frows.items() if y.get('img_name') != n)
+    tds = sorted(set(str((y.get('sync') or {}).get('time_domain')) + '/' +
+                     str((y.get('sync') or {}).get('master_time_domain')) for y in frows.values()))
+    rep.check('C3', frows and not bad,
+              '%s: img_pair_name = master img_name (%d/%d keep their own camera img_name); '
+              'time_domain/master_time_domain %s%s'
+              % (follower_dir, own, len(frows), tds, (' BAD %s' % bad[:3]) if bad else ''))
+    coverage = len(frows) / len(master) if master else 0
+    rep.check('C3b', coverage >= 0.95 or follower_dir in expect_arrival,
+              '%s paired for %.0f%% of the master frames' % (follower_dir, 100 * coverage))
+
+    # ------------------------------------------------------------ C4 LiDAR same scan
+    lrows = {d: follower_rows(d) for d in lidar_dirs}
+    lmax = a.lidar_max_ms if 'lidar' not in expect_arrival else 300.0
+    if 'lidar' in expect_arrival:
+        expect_arrival.update(lidar_dirs)
+    deltas = check_follower_common('C4', 'lidar_pointcloud', lrows['lidar_pointcloud'], lmax)
+    if a.rig == 'multispectral':
+        bad, complete, offsets, spans = [], 0, [], []
+        names = sorted(set().union(*[set(r) for r in lrows.values()]))
+        for n in names:
+            scans = {}
+            for d in lidar_dirs:
+                y = lrows[d].get(n)
+                if y is None:
+                    continue
+                sync = y.get('sync') or {}
+                scans[d] = (sync.get('scan_stamp_ns'), y.get('timestamp'))
+                if d == 'lidar_pointcloud':
+                    if sync.get('scan_offset_ns') is not None:
+                        offsets.append(sync['scan_offset_ns'])
+                    if sync.get('fov_t_min_ns') is not None:
+                        spans.append(sync['fov_t_max_ns'] - sync['fov_t_min_ns'])
+                    if sync.get('products_missing'):
+                        bad.append((n, 'missing', sync['products_missing']))
+            stamps = set(v for pair in scans.values() for v in pair)
+            if len(scans) == len(lidar_dirs):
+                complete += 1
+            if len(stamps) != 1 or None in stamps:
+                bad.append((n, 'scan/product stamps differ', {k: v for k, v in scans.items()}))
+        rep.check('C5', names and not bad and complete == len(names),
+                  'LiDAR: %d frames, %d with all 5 products, all products of a frame share one scan stamp '
+                  '(sync.scan_stamp_ns == each product stamp)%s'
+                  % (len(names), complete, (' BAD %s' % bad[:3]) if bad else ''))
+        ok_off = bool(offsets) and (max(offsets) - min(offsets)) < 1e6
+        if a.expect_offset_ms is not None and offsets:
+            ok_off = ok_off and abs(statistics.median(offsets) / MS - a.expect_offset_ms) <= a.offset_tol_ms
+        rep.check('C6', ok_off,
+                  'LiDAR scan-centre offset %s; crop-box sweep span %s%s'
+                  % (stats(offsets), stats(spans),
+                     (' (expected %.2f ms)' % a.expect_offset_ms) if a.expect_offset_ms is not None else ''))
+
+    # ------------------------------------------------------------ C11 lossless clouds
+    POINTFIELD = {1: 'i1', 2: 'u1', 3: 'i2', 4: 'u2', 5: 'i4', 6: 'u4', 7: 'f4', 8: 'f8'}
+    bad, n_ok, t_match = [], 0, 0
+    for n, y in sorted(lrows['lidar_pointcloud'].items()):
+        binp = os.path.join(S, 'lidar_pointcloud', n + '.bin')
+        if y.get('storage') != 'raw_pointcloud2_data':
+            bad.append((n, 'storage %s' % y.get('storage')))
+            continue
+        size = os.path.getsize(binp) if os.path.exists(binp) else -1
+        if size != y.get('data_bytes') or size != y['height'] * y['row_step']:
+            bad.append((n, 'bin size %d, yaml data_bytes %s' % (size, y.get('data_bytes'))))
+            continue
+        try:
+            import numpy as np
+            order = '>' if y.get('is_bigendian') else '<'
+            dt = np.dtype({'names': [f['name'] for f in y['fields']],
+                           'formats': [order + POINTFIELD[f['datatype']] for f in y['fields']],
+                           'offsets': [f['offset'] for f in y['fields']], 'itemsize': y['point_step']})
+            pts = np.fromfile(binp, dtype=dt)
+            n_ok += 1
+            sync = y.get('sync') or {}
+            if 't' in pts.dtype.names and sync.get('fov_t_min_ns') is not None:
+                valid = pts['range'] > 0 if 'range' in pts.dtype.names else np.ones(len(pts), bool)
+                tv = pts['t'][valid]
+                if tv.size and int(tv.min()) == sync['fov_t_min_ns'] and int(tv.max()) == sync['fov_t_max_ns']:
+                    t_match += 1
+                else:
+                    bad.append((n, 'stored t range differs from the scan-offset box'))
+        except Exception as e:
+            bad.append((n, 'decode: %s' % e))
+    if lrows['lidar_pointcloud']:
+        rep.check('C11', not bad, 'lidar_pointcloud: %d .bin = raw PointCloud2 data decoded with the yaml layout; '
+                  'stored per-point t range == provenance fov_t range in %d%s'
+                  % (n_ok, t_match, (' BAD %s' % bad[:3]) if bad else ''))
+
+    # ------------------------------------------------------------ C7 slow sensors
+    # Bound on |delta|: half the largest gap between two samples of the sensor
+    # (the closest sample can be that far) + 20 ms. The gaps come from the
+    # ground truth when given (a real bag: a 1 Hz DHT22 has gaps up to ~1.1 s),
+    # otherwise half the nominal period + 10 ms, and 0.6 s for the 1 Hz sensors.
+    truth_kind = {'gnss': 'gnss', 'dht22': 'dht22', 'odom': 'odom', 'imu_um7': 'um7', 'imu_ouster': 'ouster_imu'}
+    for folder, rate in slow:
+        rows = follower_rows(folder)
+        if not rows and not os.path.isdir(os.path.join(S, folder)):
+            rep.add('C7', 'SKIP', '%s: folder absent' % folder)
+            continue
+        bound = 600.0 if rate <= 1.0 else 1e3 / rate / 2 + 10.0
+        if truth:
+            st = sorted(e['stamp'] for e in truth['events'] if e['kind'] == truth_kind.get(folder))
+            gaps = [(b - a) / MS for a, b in zip(st, st[1:])]
+            if gaps:
+                bound = max(gaps) / 2 + 20.0
+        check_follower_common('C7', folder, rows, bound, extra=' (bound from %s)' % ('sample gaps' if truth else
+                                                                                   'nominal period'))
+
+    # ------------------------------------------------------------ C10 complete or absent
+    # A frame is either in every sensor folder or in none. A follower file
+    # without its master frame (orphan) is always wrong; a frame missing in one
+    # folder is wrong at the edges of a recorded stretch (start/stop). Inside a
+    # stretch a missing follower is a sensor gap (no sample within its window),
+    # reported but not failed. A frame missing in all folders is fine.
+    folders = [d for d in sorted(os.listdir(S)) if os.path.isdir(os.path.join(S, d)) and frames(os.path.join(S, d))
+               and d != master_dir]
+    have = {d: set(frames(os.path.join(S, d))) for d in folders}
+    mset = set(mframes)
+    orphans = {d: sorted(have[d] - mset)[:5] for d in folders if have[d] - mset}
+    idx = sorted(int(n) for n in mset)
+    edges = set()
+    for k, i in enumerate(idx):
+        if k == 0 or idx[k - 1] != i - 1 or k == len(idx) - 1 or idx[k + 1] != i + 1:
+            edges.add('%07d' % i)
+    edge_missing = {d: sorted(edges - have[d]) for d in folders if edges - have[d]}
+    interior = {d: len(mset - have[d] - edges) for d in folders if mset - have[d] - edges}
+    rep.check('C10', not orphans and not edge_missing,
+              'complete or absent: %d master frames, %d stretch edge frames complete, no follower file without its '
+              'master frame%s%s%s' % (len(mset), len(edges), ' ORPHANS %s' % orphans if orphans else '',
+                                      ' EDGE-INCOMPLETE %s' % edge_missing if edge_missing else '',
+                                      '; interior frames without a sample (sensor gaps): %s' % interior
+                                      if interior else ''))
+
+    # ------------------------------------------------------------ C8 GNSS shape
+    rows = follower_rows('gnss')
+    if rows:
+        bad, nfix, nnofix = [], 0, 0
+        for n, y in rows.items():
+            fv = y.get('fix_valid')
+            st = (y.get('status') or {}).get('status')
+            has_pos = any(k in y for k in ('latitude', 'longitude', 'altitude', 'position_covariance'))
+            if fv is True:
+                nfix += 1
+                if not has_pos or st is None or st < 0:
+                    bad.append((n, 'fix without position'))
+            elif fv is False:
+                nnofix += 1
+                if has_pos or 'status' not in y or 'header' not in y:
+                    bad.append((n, 'no-fix shape'))
+            else:
+                bad.append((n, 'no fix_valid'))
+            for k in ('latitude', 'longitude', 'altitude'):
+                v = y.get(k)
+                if isinstance(v, float) and math.isnan(v):
+                    bad.append((n, 'NaN ' + k))
+        rep.check('C8', not bad, 'gnss: %d with fix (lat/lon/alt/cov), %d without fix (header+status, '
+                  'fix_valid false, no position keys)%s' % (nfix, nnofix, (' BAD %s' % bad[:3]) if bad else ''))
+    else:
+        rep.add('C8', 'SKIP', 'gnss: no files')
+
+    # ------------------------------------------------------------ C9 IMU yaml + CSV
+    for folder, rate in (('imu_um7', 20.0), ('imu_ouster', 100.0)):
+        rows = follower_rows(folder)
+        csvp = os.path.join(S, folder, 'samples.csv')
+        if not rows and not os.path.exists(csvp):
+            rep.add('C9', 'SKIP', '%s: absent' % folder)
+            continue
+        keys = ('orientation', 'orientation_covariance', 'angular_velocity', 'angular_velocity_covariance',
+                'linear_acceleration', 'linear_acceleration_covariance', 'header')
+        bad = [n for n, y in rows.items() if not all(k in y for k in keys)]
+        nrows = 0
+        mono_ok = True
+        if os.path.exists(csvp):
+            with open(csvp) as f:
+                head = f.readline().strip().split(',')
+                last = None
+                for line in f:
+                    nrows += 1
+                    try:
+                        t = int(line.split(',', 1)[0])
+                        if last is not None and t < last:
+                            mono_ok = False
+                        last = t
+                    except ValueError:
+                        mono_ok = False
+        exp_rows = rate * a.recording_sec if a.recording_sec else None
+        ok_rows = nrows > 0 and (exp_rows is None or abs(nrows - exp_rows) <= max(0.1 * exp_rows, 3 * rate / 10))
+        rep.check('C9', rows and not bad and ok_rows and mono_ok,
+                  '%s: %d per-frame yaml with orientation/velocity/acceleration/covariances; samples.csv %d rows%s, '
+                  'stamps non-decreasing %s' % (folder, len(rows), nrows,
+                                               (' (expected ~%.0f = %.0f Hz x %.1f s)' % (exp_rows, rate, a.recording_sec))
+                                               if exp_rows else '', mono_ok))
+
+    # ------------------------------------------------------------ truth checks
+    if truth:
+        ev = truth['events']
+        # pairing time of each follower frame: stamp + the sample offset the
+        # handler applies (own mid-exposure and/or a constant, see the provenance)
+        const, own = 0, False
+        for y in frows.values():
+            sync = y.get('sync') or {}
+            own = 'own_exposure' in str(sync.get('sample_offset_source', ''))
+            const = (sync.get('sample_offset_ns') or 0) - ((y.get('exposure_time') or 0) // 2 if own else 0)
+            break
+        t_lwir = sorted((e['stamp'] + const + ((e.get('exposure') or 0) // 2 if own else 0), e['img_name'])
+                        for e in ev if e['kind'] == 'lwir')
+        bad = []
+        for n, y in frows.items():
+            tgt = master[n]['target']
+            best = min(t_lwir, key=lambda s: abs(s[0] - tgt))
+            if y.get('img_name') != best[1] and follower_dir not in expect_arrival:
+                bad.append((n, y.get('img_name'), best[1]))
+        if follower_dir not in expect_arrival:
+            rep.check('T1', not bad, '%s: every frame got the camera frame closest to the master mid-exposure '
+                      '(follower paired at %s)%s'
+                      % (follower_dir, 'its own mid-exposure' if own else 'its stamp',
+                         (' BAD %s' % bad[:3]) if bad else ''))
+        scans = sorted(e['stamp'] for e in ev if e['kind'] == 'ouster')
+        if scans and 'lidar' not in expect_arrival:
+            rows = lrows['lidar_pointcloud']
+            off = None
+            for y in rows.values():
+                off = (y.get('sync') or {}).get('scan_offset_ns')
+                break
+            bad, start_closest_differs = [], 0
+            for n, y in rows.items():
+                tgt = master[n]['target']
+                best = min(scans, key=lambda s: abs(s + off - tgt))
+                naive = min(scans, key=lambda s: abs(s - tgt))
+                start_closest_differs += best != naive
+                if y.get('timestamp') != best:
+                    bad.append((n, y.get('timestamp'), best))
+            rep.check('T2', not bad, 'LiDAR: every frame got the scan whose crop-box sweep centre is closest '
+                      '(%d of %d frames differ from the scan-START-closest choice)%s'
+                      % (start_closest_differs, len(rows), (' BAD %s' % bad[:3]) if bad else ''))
+        for folder, kind in (('gnss', 'gnss'), ('dht22', 'dht22'), ('odom', 'odom'), ('imu_um7', 'um7'),
+                             ('imu_ouster', 'ouster_imu')):
+            rows = follower_rows(folder)
+            samples = sorted(e['stamp'] for e in ev if e['kind'] == kind)
+            if not rows or not samples or folder in expect_arrival:
+                continue
+            bad = []
+            for n, y in rows.items():
+                tgt = master[n]['target']
+                best = min(samples, key=lambda s: abs(s - tgt))
+                got = (y.get('header') or {}).get('stamp')
+                if got != best:
+                    bad.append((n, (got - tgt) / MS if got else None, (best - tgt) / MS))
+            rep.check('T3', not bad, '%s: every frame got the closest sample (not the last one before)%s'
+                      % (folder, (' BAD %s' % bad[:3]) if bad else ''))
+
+    print('RESULT: %s (%d failed)' % ('PASS' if rep.failed == 0 else 'FAIL', rep.failed))
+    return 1 if rep.failed else 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

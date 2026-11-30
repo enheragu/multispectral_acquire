@@ -1,23 +1,23 @@
-# Multiespectral Acquire
+# Multispectral Acquire
 
 Generic metapackage for **synchronized multi-sensor data acquisition** on mobile robots. The drivers, buffer synchronization pipeline, storage system and web GUI are all configurable via ROS parameters and launch files — any combination of cameras and sensors can be assembled.
 
 | Package | Description |
 |---------|-------------|
-| [multiespectral_acquire](multiespectral_acquire/) | Camera drivers (Basler, FLIR), timestamp synchronization, buffer/storage pipeline, FOV crop |
-| [multiespectral_acquire_gui](multiespectral_acquire_gui/) | Flask + SocketIO web GUI for real-time acquisition control |
+| [multispectral_acquire](multispectral_acquire/) | Camera drivers (Basler, FLIR), timestamp synchronization, buffer/storage pipeline, FOV crop |
+| [multispectral_acquire_gui](multispectral_acquire_gui/) | Flask + SocketIO web GUI for real-time acquisition control |
 | [temperature_driver](temperature_driver/) | DHT22 temperature/humidity sensor via NodeMCU (ESP8266) |
 
 Two ready-to-use configurations are provided as examples:
 
 | Configuration | Launch file | Master | Slave sensors | Namespace |
 |---------------|-------------|--------|---------------|-----------|
-| **Multiespectral** | `multiespectral_launch.launch` | Basler RGB (1 Hz) | FLIR LWIR (30 Hz, PTP), Ouster LIDAR (cropped), GNSS, odom, DHT22 | `/Multiespectral` |
+| **Multispectral** | `multispectral_launch.launch` | Basler RGB (1 Hz) | FLIR LWIR (30 Hz, PTP), Ouster LIDAR (cropped), GNSS, odom, DHT22 | `/Multispectral` |
 | **Fisheye** | `fisheye_launch.launch` | Basler frontal (1 Hz) | Basler rear (4 Hz), Ouster pointcloud (raw), GNSS, odom | `/Fisheye` |
 
 ---
 
-## Architecture — Multiespectral Setup
+## Architecture — Multispectral Setup
 
 ```mermaid
 flowchart LR
@@ -77,7 +77,7 @@ flowchart LR
 
     subgraph CTRL["Control — GUI :5051 · session services"]
         GUI["Web GUI"]
-        REC(["recording_control<br/>(set_recording)<br/>/Multiespectral/recording_enabled"])
+        REC(["recording_control<br/>(set_recording)<br/>/Multispectral/recording_enabled"])
         SMETA["session_metadata"]
         SMON["storage_monitor"]
     end
@@ -237,51 +237,51 @@ flowchart LR
 
 **Legend** (both diagrams): <span style="color:#4a90d9">blue</span> = C++ nodes (core + ROS layer) · <span style="color:#5aa55a">green</span> = Python buffers · <span style="color:#c8a050">tan</span> = disk · <span style="color:#e6a040">orange dashed</span> = recording control (the GUI calls `recording_control`, the only publisher of the switch) · <span style="color:#e05050">red dashed</span> = master trigger · gray = external drivers / hardware
 
-**Key differences**: the multiespectral setup adds FOV crop nodes between the Ouster driver and the buffers (2-stage LIDAR pipeline), uses a FLIR thermal camera as slave with PTP, and includes the DHT22 sensor. The fisheye setup uses two Basler cameras (no PTP, no crop), stores raw pointclouds directly, and has no temperature sensor.
+**Key differences**: the multispectral setup adds FOV crop nodes between the Ouster driver and the buffers (2-stage LIDAR pipeline), uses a FLIR thermal camera as slave with PTP, and includes the DHT22 sensor. The fisheye setup uses two Basler cameras (no PTP, no crop), stores raw pointclouds directly, and has no temperature sensor.
 
 ---
 
-The camera drivers use a **two-layer architecture**: `core/` (pure C++, ROS-independent) handles all SDK interaction, while `camera_handler_node.cpp` is a thin ROS wrapper. See [multiespectral_acquire/README.md](multiespectral_acquire/README.md) for details. This makes migrating from ROS1 to ROS2 a matter of replacing only the thin wrapper.
+The camera drivers use a **two-layer architecture**: `core/` (pure C++, ROS-independent) handles all SDK interaction, while `camera_handler_node.cpp` is a thin ROS wrapper. See [multispectral_acquire/README.md](multispectral_acquire/README.md) for details. This makes migrating from ROS1 to ROS2 a matter of replacing only the thin wrapper.
 
-**The master camera (Basler) drives all synchronization**: every frame it captures is the target for all other sensors, at its mid-exposure (stamp + exposure/2). Each follower handler waits (bounded) until it has a sample at or after that instant, then stores the closest one if it lies within the follower's window; the LiDAR is paired as a whole scan, at the instant its sweep crossed the camera FOV. Every stored yaml records how it was paired (`sync:` block, see [multiespectral_acquire/README.md](multiespectral_acquire/README.md#python-buffer-handler)). Each rig has its own recording switch, `/Multiespectral/recording_enabled` and `/Fisheye/recording_enabled`, owned by the rig's `recording_control` node; the GUIs and the web manager switch it through its service. The rig's session services also write the session files and gate every write on the dataset disk's health ([multiespectral_acquire/README_session_services.md](multiespectral_acquire/README_session_services.md)).
+**The master camera (Basler) drives all synchronization**: every frame it captures is the target for all other sensors, at its mid-exposure (stamp + exposure/2). Each follower handler waits (bounded) until it has a sample at or after that instant, then stores the closest one if it lies within the follower's window; the LiDAR is paired as a whole scan, at the instant its sweep crossed the camera FOV. Every stored yaml records how it was paired (`sync:` block, see [multispectral_acquire/README.md](multispectral_acquire/README.md#python-buffer-handler)). Each rig has its own recording switch, `/Multispectral/recording_enabled` and `/Fisheye/recording_enabled`, owned by the rig's `recording_control` node; the GUIs and the web manager switch it through its service. The rig's session services also write the session files and gate every write on the dataset disk's health ([multispectral_acquire/README_session_services.md](multispectral_acquire/README_session_services.md)).
 
-### Multiespectral GUI (desktop view, with LIDAR displayed)
+### Multispectral GUI (desktop view, with LIDAR displayed)
 
 <p align="center">
   <img src="media/desktop_lidar.png" width="700"/>
 </p>
 
-The GUI is responsive — works on desktop and mobile. See [multiespectral_acquire_gui/README.md](multiespectral_acquire_gui/README.md) for all views.
+The GUI is responsive — works on desktop and mobile. See [multispectral_acquire_gui/README.md](multispectral_acquire_gui/README.md) for all views.
 
 ## Quick Start
 
-### Multiespectral
+### Multispectral
 ```bash
 # Auto-timestamped session (extra name:=value arguments go to roslaunch)
-rosrun multiespectral_acquire launch_with_timestamp.sh multiespectral
+rosrun multispectral_acquire launch_with_timestamp.sh multispectral
 
 # Or manual
-roslaunch multiespectral_acquire multiespectral_launch.launch session_folder:="my_session"
+roslaunch multispectral_acquire multispectral_launch.launch session_folder:="my_session"
 
 # GUI (port 5051)
-roslaunch multiespectral_acquire_gui multiespectral_gui_launch.launch
+roslaunch multispectral_acquire_gui multispectral_gui_launch.launch
 ```
 
 ### Fisheye
 ```bash
 # Auto-timestamped session
-rosrun multiespectral_acquire launch_with_timestamp.sh fisheye
+rosrun multispectral_acquire launch_with_timestamp.sh fisheye
 
 # Or manual
-roslaunch multiespectral_acquire fisheye_launch.launch session_folder:="my_fisheye_session"
+roslaunch multispectral_acquire fisheye_launch.launch session_folder:="my_fisheye_session"
 
 # GUI (port 5052)
-roslaunch multiespectral_acquire_gui fisheye_gui_launch.launch
+roslaunch multispectral_acquire_gui fisheye_gui_launch.launch
 ```
 
 ### Recording control
 ```bash
-# One switch per rig (<namespace> = Multiespectral or Fisheye); the other rig is not
+# One switch per rig (<namespace> = Multispectral or Fisheye); the other rig is not
 # affected. Call the rig's service, never publish on <namespace>/recording_enabled.
 rosservice call /<namespace>/recording_control/set_recording "data: true"
 rosservice call /<namespace>/recording_control/set_recording "data: false"
@@ -293,7 +293,7 @@ rosservice call /<namespace>/recording_control/set_recording "data: false"
 
 Each session creates a folder with one subfolder per sensor type:
 
-### Multiespectral
+### Multispectral
 ```
 <configured_path>/mult_<session>/
 ├── session_info.yaml     # per recording start: clock and PTP state, time domains, software/device versions, launch, rosparam
@@ -315,7 +315,7 @@ Each session creates a folder with one subfolder per sensor type:
 └── imu_ouster/        # YAML per frame (closest Ouster IMU sample) + samples.csv
 ```
 
-All five `lidar_*` files of a frame come from the same Ouster scan. Every yaml has a `sync:` block with the pairing provenance (target, matched time, delta, time source, camera time domains). A frame is either complete (in every folder whose sensor had a sample) or absent: the visible camera's handler decides which frames belong to the recording. Files are written atomically and fsynced, and nothing is written while the storage monitor reports the disk as not writable. Format and integrity rules: [multiespectral_acquire/docs/dataset.md](multiespectral_acquire/docs/dataset.md). `scripts/launch_with_timestamp.sh` never reuses a session folder: a restart within the same minute gets `_2`, `_3`, ...
+All five `lidar_*` files of a frame come from the same Ouster scan. Every yaml has a `sync:` block with the pairing provenance (target, matched time, delta, time source, camera time domains). A frame is either complete (in every folder whose sensor had a sample) or absent: the visible camera's handler decides which frames belong to the recording. Files are written atomically and fsynced, and nothing is written while the storage monitor reports the disk as not writable. Format and integrity rules: [multispectral_acquire/docs/dataset.md](multispectral_acquire/docs/dataset.md). `scripts/launch_with_timestamp.sh` never reuses a session folder: a restart within the same minute gets `_2`, `_3`, ...
 
 ### Fisheye
 ```
@@ -338,11 +338,11 @@ All five `lidar_*` files of a frame come from the same Ouster scan. Every yaml h
 | [Pylon SDK](https://www.baslerweb.com/en/software/pylon/) | `basler_camera_handler` | Proprietary, install manually (tested with version 7.4.0 build 38864) |
 | [Spinnaker SDK](https://www.flir.com/products/spinnaker-sdk/) | `flir_camera_handler` | Proprietary, install manually (tested with version Spinnaker 3.1.0.79) |
 | OpenCV | All image nodes | `apt install libopencv-dev` |
-| Flask + SocketIO | GUI package | `pip install -r multiespectral_acquire_gui/requirements.txt` |
+| Flask + SocketIO | GUI package | `pip install -r multispectral_acquire_gui/requirements.txt` |
 
 For details on each package, see:
-- [multiespectral_acquire/README.md](multiespectral_acquire/README.md) — Drivers, timestamp calibration (PTP vs software), buffer synchronization
-- [multiespectral_acquire_gui/README.md](multiespectral_acquire_gui/README.md) — Web GUI usage
+- [multispectral_acquire/README.md](multispectral_acquire/README.md) — Drivers, timestamp calibration (PTP vs software), buffer synchronization
+- [multispectral_acquire_gui/README.md](multispectral_acquire_gui/README.md) — Web GUI usage
 - [temperature_driver/README.md](temperature_driver/README.md) — DHT22 sensor setup
 
 ## GUI
@@ -351,7 +351,7 @@ The GUI is **generic and configurable** via ROS parameters — camera names, top
 
 | Variant | Port | Launch | Camera 1 | Camera 2 |
 |---------|------|--------|----------|----------|
-| Multiespectral | 5051 | `multiespectral_gui_launch.launch` | LWIR thermal | Visible RGB |
+| Multispectral | 5051 | `multispectral_gui_launch.launch` | LWIR thermal | Visible RGB |
 | Fisheye | 5052 | `fisheye_gui_launch.launch` | Frontal | Rear |
 
 Features:
@@ -365,7 +365,7 @@ Features:
 ### Custom Configuration
 
 ```bash
-roslaunch multiespectral_acquire_gui multiespectral_gui_launch.launch \
+roslaunch multispectral_acquire_gui multispectral_gui_launch.launch \
     gui_title:="My Custom GUI" \
     camera1_topic:="/MyNamespace/thermal/image_sync" \
     camera1_name:="Thermal IR" \
@@ -381,7 +381,7 @@ The python venv can be created inside the workspace but needs to be ignored by c
     python3 -m venv .venv
     touch .venv/CATKIN_IGNORE
     source .venv/bin/activate
-    pip install -r multiespectral_acquire_gui/requirements.txt
+    pip install -r multispectral_acquire_gui/requirements.txt
 ```
 
 ## Related Repositories
@@ -389,5 +389,5 @@ The python venv can be created inside the workspace but needs to be ignored by c
 | Repository | Relation |
 |------------|----------|
 | [husky_manager](https://github.com/enheragu/husky_manager) | Main web dashboard (port 5050) — links to the camera GUIs, provides process management and sensor monitoring |
-| [test_utils](https://github.com/enheragu/test_utils) | Systemd services (`multiespectral_cameras`, `fisheye_cameras`, `multiespectral_gui`, `fisheye_gui`) for auto-start, shell shortcuts (F8/F9), Conky status display |
+| [test_utils](https://github.com/enheragu/test_utils) | Systemd services (`multispectral_cameras`, `fisheye_cameras`, `multispectral_gui`, `fisheye_gui`) for auto-start, shell shortcuts (F8/F9), Conky status display |
 

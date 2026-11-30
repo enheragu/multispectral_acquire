@@ -1,7 +1,7 @@
 <?xml version="1.0"?>
 <package format="2">
   <name>temperature_driver</name>
-  <version>0.1.0</version>
+  <version>0.9.0</version>
   <description>ROS driver for ESP8266 DHT22 temperature and humidity sensor</description>
 
   <maintainer email="admin@eeha.es">EEHA</maintainer>
@@ -17,6 +17,6 @@
   <exec_depend>std_msgs</exec_depend>
   <exec_depend>rospy</exec_depend>
   <exec_depend>python3-serial</exec_depend>
-  <exec_depend>multiespectral_acquire</exec_depend>  <!-- version_info: start-up version line -->
+  <exec_depend>multispectral_acquire</exec_depend>  <!-- version_info: start-up version line -->
 
 </package>

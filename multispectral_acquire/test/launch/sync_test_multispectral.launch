@@ -1,0 +1,40 @@
+<launch>
+  <!-- Buffer handlers + LiDAR crop nodes of the Multispectral rig WITHOUT the
+       camera drivers, for the synthetic (sim_sensors.py) and bag replay tests.
+       Includes the production launch files, so what is tested is what runs.
+       FOV crop: the values of multispectral_launch.launch; the synthetic tests'
+       expected scan offset (51.37 ms) is computed from them. -->
+  <arg name="output_path"/>
+  <arg name="fov_enabled" default="true"/>
+  <arg name="fov_use_angular" default="true"/>
+  <arg name="fov_h_min_deg" default="-8.5"/>
+  <arg name="fov_h_max_deg" default="19"/>
+  <arg name="fov_v_min_deg" default="-11.5"/>
+  <arg name="fov_v_max_deg" default="11"/>
+  <arg name="gnss_fix_quality_topic" default=""/>
+  <arg name="nmea_type" default="nmea_msgs/Sentence"/>
+
+  <group ns="Multispectral">
+    <include file="$(find multispectral_acquire)/launch/multispectral_lidar_crop.launch">
+      <arg name="fov_enabled" value="$(arg fov_enabled)"/>
+      <arg name="fov_use_angular" value="$(arg fov_use_angular)"/>
+      <arg name="fov_h_min_deg" value="$(arg fov_h_min_deg)"/>
+      <arg name="fov_h_max_deg" value="$(arg fov_h_max_deg)"/>
+      <arg name="fov_v_min_deg" value="$(arg fov_v_min_deg)"/>
+      <arg name="fov_v_max_deg" value="$(arg fov_v_max_deg)"/>
+    </include>
+    <include file="$(find multispectral_acquire)/launch/multispectral_buffer_handlers.launch">
+      <arg name="output_path" value="$(arg output_path)"/>
+      <arg name="main_topic" value="visible_camera/image_with_metadata"/>
+      <arg name="recording_control_topic" value="/Multispectral/recording_enabled"/>
+      <arg name="gnss_fix_quality_topic" value="$(arg gnss_fix_quality_topic)"/>
+      <arg name="nmea_type" value="$(arg nmea_type)"/>
+      <arg name="fov_enabled" value="$(arg fov_enabled)"/>
+      <arg name="fov_use_angular" value="$(arg fov_use_angular)"/>
+      <arg name="fov_h_min_deg" value="$(arg fov_h_min_deg)"/>
+      <arg name="fov_h_max_deg" value="$(arg fov_h_max_deg)"/>
+      <arg name="fov_v_min_deg" value="$(arg fov_v_min_deg)"/>
+      <arg name="fov_v_max_deg" value="$(arg fov_v_max_deg)"/>
+    </include>
+  </group>
+</launch>

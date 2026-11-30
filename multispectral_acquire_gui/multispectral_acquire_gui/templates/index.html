@@ -1,0 +1,108 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>{{ gui_subtitle.split(' — ')[0] ~ ' · ' if gui_subtitle else '' }}{{ gui_title }}</title>
+    <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>📷</text></svg>">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/theme.css') }}">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/gui.css') }}">
+    <script>
+        // Theme before the first paint (as HITOS: the saved one, dark by default)
+        (function () {
+            var t = null;
+            try { t = localStorage.getItem('theme'); } catch (e) {}
+            if (t !== 'light') t = 'dark';
+            document.documentElement.setAttribute('data-theme', t);
+            document.documentElement.classList.toggle('dark', t === 'dark');
+        })();
+    </script>
+</head>
+<body>
+<div class="container">
+
+    <header class="header">
+        <div class="logo">
+            <img src="{{ url_for('static', filename='arvc_logo.png') }}" alt="ARVC" class="logo-img">
+            <div class="logo-text">
+                <h1>{{ gui_title }}</h1>
+                {% if gui_subtitle %}<p class="logo-subtitle">{{ gui_subtitle }}</p>{% endif %}
+            </div>
+        </div>
+        <div class="header-info">
+            <span class="disk-badge" id="storage-status" data-level="unknown" title="No message from the storage monitor yet">DISK ?</span>
+            <span class="acq-status" id="recording-status" data-status="idle">CONNECTING</span>
+            <button id="start-btn" class="btn-acq btn-acq-start" type="button">▶ Start<span class="btn-long"> Recording</span></button>
+            <button id="stop-btn" class="btn-acq btn-acq-stop" type="button">■ Stop<span class="btn-long"> Recording</span></button>
+        </div>
+    </header>
+
+    <!-- Stream stats: one group per stream, aligned with the image cards below -->
+    <section class="stats-bar" id="stats">
+        <div class="stats-groups">
+        {% for s in streams %}
+        <div class="stat-group" data-stream="{{ s.key }}">
+            <div class="stat-item" title="Preview messages per second">
+                <span class="stat-label">{{ s.short }} Hz</span>
+                <span class="stat-value stat-hz">—</span>
+            </div>
+            <div class="stat-item" title="Messages received by this GUI">
+                <span class="stat-label">{{ s.short }} frames</span>
+                <span class="stat-value stat-frames">—</span>
+            </div>
+            <div class="stat-item" title="Frames written in this session (the rig's master decides; every stream of the rig stores the same frames)">
+                <span class="stat-label">{{ s.short }} saved</span>
+                <span class="stat-value stat-saved">—</span>
+            </div>
+        </div>
+        {% endfor %}
+        </div>
+        <div class="stats-session" id="session" title="">
+            <span class="session-label">Session</span>
+            <span class="session-folder" id="session-folder">—</span>
+            <span class="session-last" id="session-last"></span>
+            <span class="session-not-written" id="session-not-written" hidden></span>
+        </div>
+    </section>
+
+    <main class="images-grid" id="streams">
+        {% for s in streams %}
+        <section class="image-card" data-stream="{{ s.key }}">
+            <div class="image-card-header">
+                <span class="stream-title" title="{{ s.topic }}">{{ s.name }}</span>
+                {% if s.key == 'lidar' and lidar_topic_options %}
+                <select class="topic-select-inline" id="lidar-topic-select" title="LiDAR image shown">
+                    {% for option in lidar_topic_options %}
+                    <option value="{{ option.topic }}" {% if option.topic == current_lidar_topic %}selected{% endif %}>{{ option.label }}</option>
+                    {% endfor %}
+                </select>
+                {% endif %}
+                <span class="sync-pill" data-level="unknown" tabindex="0" role="button" title="Waiting for the first status">sync</span>
+            </div>
+            <div class="image-card-body">
+                <img src="{{ url_for('stream', name=s.key) }}" class="camera-img" alt="{{ s.name }}">
+                <span class="stream-stalled">no new images</span>
+            </div>
+        </section>
+        {% endfor %}
+    </main>
+
+    <footer class="footer">
+        <p>
+            <a href="https://github.com/enheragu/multispectral_acquire" target="_blank" rel="noopener">{{ gui_title }}</a>
+            —
+            <a href="https://arvc.umh.es/index.php?lang=en" target="_blank" rel="noopener">ARVC</a>
+            /
+            <a href="https://enheragu.github.io/" target="_blank" rel="noopener">EEHA</a>
+        </p>
+    </footer>
+</div>
+
+<div data-theme-toggle-host></div>
+<div class="toast-container" id="toast-container"></div>
+
+<script src="{{ url_for('static', filename='js/socket.io.min.js') }}"></script>
+<script src="{{ url_for('static', filename='js/ui-core.js') }}"></script>
+<script src="{{ url_for('static', filename='js/gui.js') }}"></script>
+</body>
+</html>

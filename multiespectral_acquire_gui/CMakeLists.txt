@@ -35,6 +35,8 @@ install(DIRECTORY multiespectral_acquire_gui/
 # imports reliable in all cases).
 install(FILES
   multiespectral_acquire_gui/FreqCounter.py
+  multiespectral_acquire_gui/health.py
+  multiespectral_acquire_gui/preview.py
   multiespectral_acquire_gui/multiespectral_ros_ac.py
   multiespectral_acquire_gui/multiespectral_dummy_ac.py
   multiespectral_acquire_gui/multiespectral_control.py

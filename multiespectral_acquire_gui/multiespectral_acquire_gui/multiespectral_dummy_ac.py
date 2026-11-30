@@ -1,154 +1,141 @@
 #!/usr/bin/env python3
 # encoding: utf-8
+"""Demo back end without ROS (used by multiespectral_control.py when rospy
+cannot be imported): synthetic frames and health values with the same
+interface and stats message as RosMultiespectralAcquire, to work on the page
+without a robot:
+
+    FLASK_PORT=5151 python3 -m multiespectral_acquire_gui.multiespectral_control
+"""
+
+import threading
+import time
 
 import cv2
-import base64
-import time
-import os
-import threading
+import numpy as np
 
 from multiespectral_acquire_gui.FreqCounter import FreqCounter
+from multiespectral_acquire_gui.health import (FrameLossCounter, SessionCounter, acquisition_status,
+                                               ptp_guard_badge, storage_summary, sync_summary,
+                                               time_domain_badge, time_source_badge)
+from multiespectral_acquire_gui.preview import FrameStore
 
-frame_rate_lwir = FreqCounter()
-frame_rate_rgb = FreqCounter()
-frame_rate_lidar = FreqCounter()
-lwir_img_path = ""
-rgb_img_path = ""
-lidar_img_path = ""
-recording_enabled = False
-lidar_available = False  # Can be set based on presence of dummy lidar images
+STREAMS = (('camera1', 'LWIR Camera (demo)', (640, 512)),
+           ('camera2', 'Visible Camera (demo)', (800, 600)),
+           ('lidar', 'LIDAR Image (demo)', (128, 32)))
 
 
-# Camera Actions handling
+def demo_frame(name, size, k):
+    """Moving diagonal stripes with the stream name and frame number."""
+    w, h = size
+    img = ((np.indices((h, w)).sum(0) * 2 + k * 8) % 256).astype(np.uint8)
+    img = cv2.cvtColor(img, cv2.COLOR_GRAY2BGR)
+    if h >= 64:
+        cv2.putText(img, '%s #%d' % (name, k), (10, 30), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (0, 0, 255), 2)
+    return img
+
+
 class DummyMultiespectralAcquire:
     def __init__(self, socketio):
-        global lidar_available
-        self.running = False
         self.socketio = socketio
+        self.gui_title = 'Husky Acquisition GUI'
+        self.gui_subtitle = 'Demo back end (no ROS) — ARVC/EEHA'
+        self.lidar_topic_options = [{'topic': '/demo/reflec_image', 'label': 'Reflectivity Image'},
+                                    {'topic': '/demo/range_image', 'label': 'Range Image'}]
+        self.current_lidar_topic = self.lidar_topic_options[0]['topic']
         self._recording_enabled = False
-        
-        # Check if lidar dummy images exist
-        script_path = os.path.dirname(os.path.abspath(__file__))
-        lidar_path = os.path.join(script_path, 'images/swir')
-        lidar_available = os.path.isdir(lidar_path) and len(os.listdir(lidar_path)) > 0
-        if lidar_available:
-            print(f"[MultiespectralAcquireGui] LiDAR dummy images found at {lidar_path}")
-        else:
-            print(f"[MultiespectralAcquireGui] No LiDAR dummy images found. LiDAR display disabled.")
-        
-        # Start dummy image loop thread
-        self.update_thread = threading.Thread(target=self.execute, daemon=True)
-        self.update_thread.start()
+        self._rates = {key: FreqCounter() for key, _, _ in STREAMS}
+        self._frames = {key: FrameStore(lambda img: img) for key, _, _ in STREAMS}
+        for rate in self._rates.values():
+            rate.start()
+        self._loss = FrameLossCounter()
+        self._session = SessionCounter()
+        self._session.set_folder('/demo/images_eeha/mult_demo_session', time.time())
+        self._running = True
+        self._thread = threading.Thread(target=self._run, daemon=True)
+        self._thread.start()
 
-    def set_recording(self, enabled: bool):
-        """Enable/disable recording (dummy just updates flag)"""
-        global recording_enabled
-        self._recording_enabled = enabled
-        recording_enabled = enabled
-        print(f'[DummyMultiespectralAcquire] Recording {"ENABLED" if enabled else "DISABLED"}')
-        
-        if enabled:
-            frame_rate_lwir.start()
-            frame_rate_rgb.start()
-            if lidar_available:
-                frame_rate_lidar.start()
-        else:
-            frame_rate_lwir.stop()
-            frame_rate_rgb.stop()
-            if lidar_available:
-                frame_rate_lidar.stop()
-        
-        return True
-
-    def toggle_recording(self):
-        """Toggle recording state"""
-        return self.set_recording(not self._recording_enabled)
+    # -- interface of RosMultiespectralAcquire --------------------------------
+    def set_recording(self, enabled):
+        self._recording_enabled = bool(enabled)
+        print('[DummyMultiespectralAcquire] Recording %s' % ('ENABLED' if enabled else 'DISABLED'))
+        return {'success': True, 'message': 'demo: recording %s' % ('enabled' if enabled else 'disabled')}
 
     def enable_recording(self):
-        """Start recording"""
         return self.set_recording(True)
 
     def disable_recording(self):
-        """Stop recording"""
         return self.set_recording(False)
-    
+
+    def toggle_recording(self):
+        return self.set_recording(not self._recording_enabled)
+
+    def change_lidar_topic(self, data):
+        topic = (data or {}).get('topic', '')
+        if topic in [o['topic'] for o in self.lidar_topic_options]:
+            self.current_lidar_topic = topic
+            return True
+        return False
+
+    def stream_names(self):
+        return [key for key, _, _ in STREAMS]
+
+    def stream_info(self):
+        return [{'key': key, 'name': name, 'short': name.split()[0], 'topic': self._topic(key)}
+                for key, name, _ in STREAMS]
+
+    def get_frame(self, key):
+        return self._frames[key].jpeg()
+
     def stop(self):
-        """Stop the dummy handler"""
-        self.running = False
+        self._running = False
 
-    def execute(self):
-        self.running = True
-        global frame_rate_lwir, frame_rate_rgb, frame_rate_lidar
-        global lwir_img_path, rgb_img_path, lidar_img_path
-        global lidar_available
+    # -- demo data --------------------------------------------------------------
+    def _topic(self, key):
+        return self.current_lidar_topic if key == 'lidar' else '/demo/%s/image_with_metadata_sync' % key
 
-        script_path = os.path.dirname(os.path.abspath(__file__))
-        lwir_path = os.path.join(script_path, 'images/lwir')
-        rgb_path = os.path.join(script_path, 'images/visible')
-        lidar_path = os.path.join(script_path, 'images/swir')
-        
-        archivos_dir1 = sorted(os.listdir(lwir_path))
-        archivos_dir2 = sorted(os.listdir(rgb_path))
-        archivos_lidar = sorted(os.listdir(lidar_path)) if lidar_available else []
-        
-        # Use itertools.cycle for lidar if fewer images, or zip_longest
-        from itertools import cycle
-        lidar_cycle = cycle(archivos_lidar) if archivos_lidar else None
-        
-        print(f"[MultiespectralAcquireGui] Start image posting iteration")
-        while self.running:
-            for archivo1, archivo2 in zip(archivos_dir1, archivos_dir2):
-                if not self.running:
-                    break
-                    
-                # Only show images when recording is enabled
-                if not self._recording_enabled:
-                    time.sleep(0.1)
-                    continue
-                    
-                path1 = os.path.join(lwir_path, archivo1)
-                path2 = os.path.join(rgb_path, archivo2)
+    def _health(self, key, now):
+        if key == 'camera1':
+            return [time_domain_badge('ptp_utc'), time_source_badge('header'), self._loss.badge(now, 30.0)]
+        if key == 'camera2':
+            return [time_domain_badge('sw_calibrated', ('sw_calibrated',)), time_source_badge('header')]
+        return [time_source_badge('header'),
+                ptp_guard_badge({'port_state': 'SLAVE', 'gm_present': True, 'master_offset_ns': 85, 'ok': True,
+                                 'resyncs': 0}, 1.0, 35.0)]
 
-                lwir_image = cv2.imread(path1)
-                rgb_image = cv2.imread(path2)
+    def _stream(self, key, name, now):
+        badges = self._health(key, now)
+        return {'key': key, 'name': name, 'topic': self._topic(key), 'hz': round(self._rates[key].getFreq(), 2),
+                'frames': self._rates[key].countItems(), 'flowing': True, 'health': badges,
+                'sync': sync_summary(badges, True)}
 
-                _, lwir_buffer = cv2.imencode('.jpg', lwir_image)
-                lwir_img_path = base64.b64encode(lwir_buffer).decode('utf-8')
+    def status(self):
+        now = time.monotonic()
+        storage = storage_summary('OK', True, {'free_gb': 812.4, 'total_gb': 916.8, 'detail': '',
+                                               'mount': '/demo/data'}, 1.0, 15.0)
+        label, detail = acquisition_status(self._recording_enabled, True, storage)
+        session = self._session.summary()
+        session.update(counting=True)
+        return {
+            'gui_title': self.gui_title,
+            'recording': {'enabled': self._recording_enabled, 'status': label, 'detail': detail},
+            'storage': storage,
+            'session': session,
+            'streams': [self._stream(key, name, now) for key, name, _ in STREAMS],
+            'lidar': {'topic': self.current_lidar_topic, 'options': self.lidar_topic_options},
+        }
 
-                _, rgb_buffer = cv2.imencode('.jpg', rgb_image)
-                rgb_img_path = base64.b64encode(rgb_buffer).decode('utf-8')
-            
-            frame_rate_lwir.tick()
-            frame_rate_rgb.tick()
-            
-            # Build data dict
-            data = {
-                'total_images_received_lwir': frame_rate_lwir.countItems(),
-                'total_images_received_rgb': frame_rate_rgb.countItems(),
-                'lwir_img_path': lwir_img_path,
-                'rgb_img_path': rgb_img_path,
-                'frame_rate_lwir': str(frame_rate_lwir),
-                'frame_rate_rgb': str(frame_rate_rgb),
-                'recording_enabled': self._recording_enabled,
-                'lidar_available': lidar_available,
-            }
-            
-            # Add lidar data if available
-            if lidar_available and lidar_cycle:
-                lidar_file = next(lidar_cycle)
-                lidar_file_path = os.path.join(lidar_path, lidar_file)
-                lidar_image = cv2.imread(lidar_file_path)
-                if lidar_image is not None:
-                    _, lidar_buffer = cv2.imencode('.jpg', lidar_image)
-                    lidar_img_path = base64.b64encode(lidar_buffer).decode('utf-8')
-                    frame_rate_lidar.tick()
-                    
-                    data['total_images_received_lidar'] = frame_rate_lidar.countItems()
-                    data['lidar_img_path'] = lidar_img_path
-                    data['frame_rate_lidar'] = str(frame_rate_lidar)
-            
-            self.socketio.emit('update_data', data)
-
-            if not self.running:
-                break
-            time.sleep(0.5)
+    def _run(self):
+        k = 0
+        while self._running:
+            for key, name, size in STREAMS:
+                self._frames[key].put(demo_frame(name, size, k))
+                self._rates[key].tick()
+            for i in range(30):                     # one LWIR frame lost every ~50 s
+                self._loss.add(k * 30 + i + (k // 50), time.monotonic())
+            self._session.on_record({'img_name': '%07d' % k, 'recorded': self._recording_enabled,
+                                     'reason': 'written' if self._recording_enabled else 'recording_off'},
+                                    time.time())
+            self.socketio.emit('update_data', self.status())
+            k += 1
+            time.sleep(1.0)

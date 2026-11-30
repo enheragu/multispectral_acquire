@@ -2,11 +2,15 @@
 # encoding: utf-8
 
 import os
+import sys
 import threading
 import signal
+import time
 
-from flask import Flask, render_template, request, jsonify, make_response
-from flask_socketio import SocketIO, emit
+from flask import Flask, Response, render_template, jsonify
+from flask_socketio import SocketIO
+
+from multiespectral_acquire_gui.preview import placeholder_jpeg
 
 try:
     import rospy
@@ -24,81 +28,87 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 app = Flask(__name__, 
            template_folder=os.path.join(BASE_DIR, 'templates'),
            static_folder=os.path.join(BASE_DIR, 'static'))
+# Let browsers cache the vendored CSS/JS for an hour. Flask's default
+# (no max-age -> "Cache-Control: no-cache") makes every page load revalidate
+# each asset, which is slow/flaky over a weak WiFi link.
+app.config['SEND_FILE_MAX_AGE_DEFAULT'] = 3600
 socketio = SocketIO(app, async_mode='threading')
 
 camera_handler = None
 
 @app.route('/')
 def home():
-    lidar_options = []
-    current_lidar_topic = ''
-    if camera_handler and using_ros:
-        try:
-            from multiespectral_acquire_gui.multiespectral_ros_ac import lidar_topic_options
-            lidar_options = lidar_topic_options
-            current_lidar_topic = camera_handler.current_lidar_topic if hasattr(camera_handler, 'current_lidar_topic') else ''
-        except:
-            pass
-    
-    return render_template('index.html', frame_rate_lwir=0, 
-                           frame_rate_rgb=0,
-                           total_images_received_lwir=0,
-                           total_images_received_rgb=0,
-                           lwir_img_path="", 
-                           rgb_img_path="",
-                           recording_enabled=False,
-                           lidar_topic_options=lidar_options,
-                           current_lidar_topic=current_lidar_topic)
+    if camera_handler is None:
+        return ('GUI back end not initialised yet, reload in a few seconds', 503)
+    return render_template('index.html',
+                           gui_title=camera_handler.gui_title,
+                           gui_subtitle=camera_handler.gui_subtitle,
+                           streams=camera_handler.stream_info(),
+                           lidar_topic_options=camera_handler.lidar_topic_options,
+                           current_lidar_topic=camera_handler.current_lidar_topic)
+
+def _recording_request(action):
+    """Ask the rig's recording owner (see RosMultiespectralAcquire.set_recording);
+    JSON {success, message} for the page."""
+    if camera_handler is None:
+        return jsonify({"success": False, "message": "GUI back end not initialised yet"})
+    return jsonify(action())
+
 
 @app.route('/start', methods=['POST'])
 def start_recording():
-    global camera_handler
-    if camera_handler is None:
-        return jsonify({"status": "not_initialized"})
-    
-    camera_handler.enable_recording()
-    return jsonify({"status": "recording_enabled"})
+    return _recording_request(lambda: camera_handler.enable_recording())
 
 
 @app.route('/stop', methods=['POST'])
 def stop_recording():
-    global camera_handler
-    if camera_handler:
-        camera_handler.disable_recording()
-    return jsonify({"status": "recording_disabled"})
+    return _recording_request(lambda: camera_handler.disable_recording())
+
 
 @app.route('/toggle', methods=['POST'])
 def toggle_recording():
-    global camera_handler
-    if camera_handler:
-        camera_handler.toggle_recording()
-    return jsonify({"status": "toggled"})
-
-@app.route('/manifest')
-def manifest():
-    res = make_response(render_template('manifest.appcache'), 200)
-    res.headers["Content-Type"] = "text/cache-manifest"
-    return res
+    return _recording_request(lambda: camera_handler.toggle_recording())
 
 
-# SocketIO event handlers
-@socketio.on('image_size')
-def handle_image_size(size_data):
-    global camera_handler
-    if camera_handler:
-        camera_handler.update_image_size(size_data)
+# MJPEG preview: one multipart/x-mixed-replace response per <img>. Only the
+# newest frame is ever sent (a slow viewer skips frames, nothing queues up on
+# the server); a placeholder is shown while a stream has no frame. The last
+# image is re-sent every STREAM_KEEPALIVE_S so that a closed connection is
+# noticed (and its thread ends) even when the topic stopped publishing.
+# Each JPEG is followed at once by the boundary and headers of the next part:
+# Chrome paints a part only once it has parsed the next part's headers, so
+# without this every frame would appear one frame late.
+STREAM_POLL_S = 0.05
+STREAM_KEEPALIVE_S = 5.0
+STREAM_PART_HEAD = b'--frame\r\nContent-Type: image/jpeg\r\n\r\n'
+WAITING_JPEG = placeholder_jpeg('waiting for images')
 
+
+@app.route('/stream/<name>')
+def stream(name):
+    if camera_handler is None or name not in camera_handler.stream_names():
+        return ('unknown stream', 404)
+
+    def frames():
+        yield STREAM_PART_HEAD
+        last_seq, last_sent = None, 0.0
+        while True:
+            jpeg, seq = camera_handler.get_frame(name)
+            now = time.monotonic()
+            if seq != last_seq or now - last_sent >= STREAM_KEEPALIVE_S:
+                last_seq, last_sent = seq, now
+                yield (jpeg or WAITING_JPEG) + b'\r\n' + STREAM_PART_HEAD
+            time.sleep(STREAM_POLL_S)
+
+    return Response(frames(), mimetype='multipart/x-mixed-replace; boundary=frame',
+                    headers={'Cache-Control': 'no-store'})
+
+
+# SocketIO event handlers (stats go server -> client in 'update_data')
 @socketio.on('change_lidar_topic')
 def handle_change_lidar_topic(data):
-    global camera_handler
-    print("\n" + "="*80)
-    print("[SOCKETIO] change_lidar_topic event received!")
-    print(f"[SOCKETIO] Data: {data}")
-    print("="*80 + "\n")
     if camera_handler:
         camera_handler.change_lidar_topic(data)
-    else:
-        print("[SOCKETIO] ERROR: camera_handler is None!")
 
 
 def sigint_handler(sig, frame):
@@ -106,7 +116,7 @@ def sigint_handler(sig, frame):
     print("[MultiespectralAcquireGui] SIGINT received.")
     if using_ros and camera_handler:
         camera_handler.stop()
-    exit(0)
+    sys.exit(0)
 
 def main():
     signal.signal(signal.SIGINT, sigint_handler)
@@ -123,7 +133,7 @@ def main():
         rospy.loginfo(f"[MultiespectralAcquireGui] Starting Flask server on {flask_host}:{flask_port}")
         
         camera_handler = MultiespectralAcquire(socketio)
-        flask_thread = threading.Thread(target=lambda: socketio.run(app, host=flask_host, port=flask_port, debug=True, use_reloader=False, allow_unsafe_werkzeug=True), daemon=True)
+        flask_thread = threading.Thread(target=lambda: socketio.run(app, host=flask_host, port=flask_port, debug=False, use_reloader=False, allow_unsafe_werkzeug=True), daemon=True)
         flask_thread.start()
         rospy.spin()
     else:
@@ -131,7 +141,7 @@ def main():
         flask_host = os.environ.get('FLASK_HOST', '0.0.0.0')
         flask_port = int(os.environ.get('FLASK_PORT', 5000))
         camera_handler = MultiespectralAcquire(socketio)
-        socketio.run(app, host=flask_host, port=flask_port, debug=True, use_reloader=False, allow_unsafe_werkzeug=True)
+        socketio.run(app, host=flask_host, port=flask_port, debug=False, use_reloader=False, allow_unsafe_werkzeug=True)
 
 if __name__ == '__main__':
     main()

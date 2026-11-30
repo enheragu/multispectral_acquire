@@ -1,10 +1,15 @@
 <launch>
-  <!-- GUI configuration -->
-  <arg name="gui_title" default="Multiespectral Camera GUI" />
+  <!-- GUI configuration: page title and the rig shown under it -->
+  <arg name="gui_title" default="Husky Acquisition GUI" />
+  <arg name="gui_subtitle" default="Multispectral Camera System — ARVC/EEHA" />
   
   <!-- Flask server configuration -->
   <arg name="flask_host" default="0.0.0.0" />
   <arg name="flask_port" default="5051" />
+  
+  <!-- Recording state of this rig (std_msgs/Bool, latched by the rig's recording
+       owner). Must match the recording_control_topic of the rig's buffer handlers. -->
+  <arg name="recording_control_topic" default="/Multiespectral/recording_enabled" />
   
   <!-- Camera configuration parameters -->
   <arg name="camera1_topic" default="/Multiespectral/lwir_camera/image_with_metadata_sync" />
@@ -14,22 +19,60 @@
   <arg name="camera2_name" default="Visible Camera" />
   
   <!-- LIDAR configuration -->
-  <arg name="lidar_topic" default="/Multiespectral/ouster/reflec_image_cropped_sync" />
-  <arg name="lidar_name" default="LIDAR Image" />
+  <!-- Pipeline (multiespectral_buffer_handlers.launch + multiespectral_lidar_crop.launch):
+       /ouster/X_image -> buffer_X_sync -> ouster/X_image_sync -> X_image_crop -> ouster/X_image_sync_cropped
+       -> buffer_X_store republishes ouster/X_image_sync_cropped_sync (all inside /Multiespectral) -->
+  <arg name="lidar_topic" default="/Multiespectral/ouster/reflec_image_sync_cropped_sync" />
+  <arg name="lidar_name" default="LIDAR" />
+
+  <!-- Sync indicator of each stream (latched status topics; '' leaves an item out). The
+       camera time domain defaults to <camera>/time_domain next to the camera topic.
+       time_source: ~time_source of the buffer handler that pairs/stores the stream.
+       frame_counter: full-rate ImageWithMetadata topic, frame loss from gaps in
+       metadata.frame_counter (LWIR only: 30 Hz x 300 KB; the visible is software
+       triggered at 1 Hz); frame_loss_warn_pct: loss over the last minute shown as
+       degraded from this percentage. ptp_status: JSON status of the Ouster PTP guard. -->
+  <!-- Expected time base of each camera (~time_domain values that count as synced;
+       others are degraded, uncalibrated is always bad) -->
+  <arg name="camera1_expected_time_domain" default="ptp_utc,ptp_tai_corrected" />   <!-- FLIR on PTP -->
+  <arg name="camera2_expected_time_domain" default="sw_calibrated" />   <!-- Basler: no PTP by design -->
+  <arg name="camera1_time_source_topic" default="/Multiespectral/buffer_lwir/time_source" />
+  <arg name="camera1_frame_counter_topic" default="/Multiespectral/lwir_camera/image_with_metadata" />
+  <arg name="frame_loss_warn_pct" default="0.5" />
+  <arg name="camera2_time_source_topic" default="/Multiespectral/buffer_visible/time_source" />
+  <arg name="lidar_time_source_topic" default="/Multiespectral/buffer_ouster_sync/time_source" />
+  <arg name="lidar_ptp_status_topic" default="/ouster/ptp_guard/status" />
   
   <group ns="Multiespectral">
     <node pkg="multiespectral_acquire_gui" type="multiespectral_control.py" name="multiespectral_acquire_gui" output="screen">
       <!-- Flask server configuration -->
       <param name="flask_host" value="$(arg flask_host)" />
       <param name="flask_port" value="$(arg flask_port)" />
+      <param name="recording_control_topic" value="$(arg recording_control_topic)" />
+      <!-- Start/Stop call the rig's recording owner (std_srvs/SetBool, relative to the
+           rig namespace); the GUI never publishes the recording topic itself -->
+      <param name="recording_service" value="recording_control/set_recording" />
+      <!-- Session line: folder from the rig's session_metadata node (~output_path
+           parameter), frames recorded from the master buffer handler's frame_record -->
+      <param name="session_metadata_node" value="session_metadata" />
+      <param name="frame_record_topic" value="buffer_visible/frame_record" />
       
       <param name="gui_title" value="$(arg gui_title)" />
+      <param name="gui_subtitle" value="$(arg gui_subtitle)" />
       <param name="camera1_topic" value="$(arg camera1_topic)" />
       <param name="camera1_name" value="$(arg camera1_name)" />
       <param name="camera2_topic" value="$(arg camera2_topic)" />
       <param name="camera2_name" value="$(arg camera2_name)" />
       <param name="lidar_topic" value="$(arg lidar_topic)" />
       <param name="lidar_name" value="$(arg lidar_name)" />
+      <param name="camera1_expected_time_domain" value="$(arg camera1_expected_time_domain)" />
+      <param name="camera2_expected_time_domain" value="$(arg camera2_expected_time_domain)" />
+      <param name="camera1_time_source_topic" value="$(arg camera1_time_source_topic)" />
+      <param name="camera1_frame_counter_topic" value="$(arg camera1_frame_counter_topic)" />
+      <param name="frame_loss_warn_pct" value="$(arg frame_loss_warn_pct)" />
+      <param name="camera2_time_source_topic" value="$(arg camera2_time_source_topic)" />
+      <param name="lidar_time_source_topic" value="$(arg lidar_time_source_topic)" />
+      <param name="lidar_ptp_status_topic" value="$(arg lidar_ptp_status_topic)" />
       
       <!-- LIDAR topic options for dropdown selector -->
       <!-- Format: list of dicts with 'topic' and 'label' keys -->

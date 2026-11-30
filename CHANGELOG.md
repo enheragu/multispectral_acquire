@@ -6,6 +6,7 @@ Versioning note: semantic versioning. Minor releases mark visible feature jumps;
 
 ## [1.0.0](https://github.com/enheragu/multispectral_acquire/tree/v1.0.0) - 2026-11-30
 - Feature: calibration mode for the camera-LiDAR calibration, as on HITOS: the whole LiDAR cloud and images instead of the camera crop, also the frames between the paired ones at a capped rate, pixels stored raw (.npy) to spare the CPU, and sessions named `calib_`. It can be switched on from the web manager (a mode file the capture service reads at start; normal mode again after a reboot).
+- Feature: the visible camera records the gain of every frame (it was always -1), and its auto exposure is capped at 100 ms instead of 130 ms, for less motion blur at night.
 
 ## [0.9.0](https://github.com/enheragu/multispectral_acquire/tree/v0.9.0) - 2026-11-30
 

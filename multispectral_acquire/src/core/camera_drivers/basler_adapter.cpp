@@ -7,6 +7,7 @@
 #include <chrono>
 #include <cmath>
 #include <deque>
+#include <algorithm>
 
 #include <opencv2/core.hpp>
 #include <opencv2/imgcodecs.hpp>
@@ -63,7 +64,11 @@ std::string model_name = "Unknown";  // Camera model name
 int64_t tick_frequency = 1000000; // ticks per second default 1 MHz
 bool ptp_supported = false;
 bool force_disable_ptp = false;  // Set true to force manual calibration even if PTP available
-int64_t max_exposure_time = 130000; // in microseconds (130 ms cap to limit motion blur)
+int64_t max_exposure_time = 100000; // in microseconds (100 ms cap to limit motion blur; docs/camera_drivers.md)
+// Ceiling of the auto gain, in the camera's raw units of GainSelector All
+// (acA1600-60gc: 0..95, analog + digital). 95 = no ceiling yet; it is chosen
+// from night images, where the gain is recorded per frame.
+int64_t max_gain_raw = 95;
 bool pylon_initialized = false;      // PylonInitialize() called and not yet terminated
 
 // Driver-side grab counters for [STREAM-STATS]
@@ -587,6 +592,13 @@ bool initCamera(int frame_rate, std::string camera_ip)
             std::cout << "[BaslerAdapter::"<<getName()<<"::initCamera] Auto Balance White enabled in continuous mode." << std::endl;
         }
 
+        TRY_CONFIG(pBasler->AutoGainRawUpperLimit)
+        {
+            const int64_t roof = std::min(max_gain_raw, pBasler->AutoGainRawUpperLimit.GetMax());
+            pBasler->AutoGainRawUpperLimit.SetValue(roof);
+            std::cout << "[BaslerAdapter::"<<getName()<<"::initCamera] Auto gain max limit set to: " << roof << " (raw, GainSelector All)." << std::endl;
+        }
+
         TRY_CONFIG(pBasler->GainAuto)
         {
             pBasler->GainAuto.SetValue(Basler_UniversalCameraParams::GainAuto_Continuous);
@@ -985,11 +997,13 @@ bool acquireImage(cv::Mat& image, ImageMetadata& metadata)
                 try {
                     GenApi::INodeMap& chunkDataMap = ptrGrabResult->GetChunkDataNodeMap();
                     
+                    // ace GigE: ChunkGainAll is an integer in raw units (GainSelector All)
+                    GenApi::CIntegerPtr chunkGainAll(chunkDataMap.GetNode("ChunkGainAll"));
                     GenApi::CFloatPtr chunkGain(chunkDataMap.GetNode("ChunkGain"));
-                    if (!GenApi::IsReadable(chunkGain)) {
-                        chunkGain = chunkDataMap.GetNode("ChunkGainAll");
-                    }
-                    if (GenApi::IsReadable(chunkGain)) {
+                    if (GenApi::IsReadable(chunkGainAll)) {
+                        metadata.gain = static_cast<double>(chunkGainAll->GetValue());
+                        gain_read = true;
+                    } else if (GenApi::IsReadable(chunkGain)) {
                         metadata.gain = chunkGain->GetValue();
                         gain_read = true;
                     }
@@ -1001,19 +1015,19 @@ bool acquireImage(cv::Mat& image, ImageMetadata& metadata)
 
             // 2. Fallback: direct camera parameters (multiple names)
             if (!gain_read || metadata.gain < 0) {
-                std::vector<std::string> gain_names = {"Gain", "GainRaw", "GainAll"};
-                for (const auto& name : gain_names) {
-                    try {
-                        GenApi::CFloatPtr gainNode(pBasler->GetNodeMap().GetNode(name.c_str()));
-                        if (GenApi::IsReadable(gainNode)) {
-                            metadata.gain = gainNode->GetValue();
-                            gain_read = true;
-                            break;
-                        }
+                try {  // ace GigE: GainRaw is an integer node; newer models have a float Gain
+                    GenApi::CIntegerPtr gainRaw(pBasler->GetNodeMap().GetNode("GainRaw"));
+                    GenApi::CFloatPtr gainNode(pBasler->GetNodeMap().GetNode("Gain"));
+                    if (GenApi::IsReadable(gainRaw)) {
+                        metadata.gain = static_cast<double>(gainRaw->GetValue());
+                        gain_read = true;
+                    } else if (GenApi::IsReadable(gainNode)) {
+                        metadata.gain = gainNode->GetValue();
+                        gain_read = true;
                     }
-                    catch (...) {
-                        // Try next name
-                    }
+                }
+                catch (...) {
+                    // gain stays unknown (-1)
                 }
             }
         }

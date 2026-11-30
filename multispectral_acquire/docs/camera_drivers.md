@@ -34,12 +34,14 @@ Cause, in two layers:
 What the driver does now:
 - `initCamera()` registers `CSoftwareTriggerConfiguration` before `Open()`: FrameStart trigger on with source Software, every other trigger selector off, AcquisitionMode Continuous. The trigger settings of every selector are read back and logged, with a warning if the active one is not On/Software.
 - One trigger, one frame (`triggerAndRetrieve()`, used for acquisition, calibration and the PTP probe): results already queued are discarded before each trigger. A frame that arrives after its `RetrieveResult()` timed out would otherwise be returned for the next trigger, and every later frame would lag its trigger by one frame. The grab strategy stays `LatestImageOnly`, which then returns the same frame as `OneByOne` but bounds the output queue to one result.
-- `RetrieveResult` waits 1000 ms and returns on timeout: exposure ≤ 130 ms + transfer (~31 ms at line rate, ~70 ms paced) + trigger latency (< 1 ms) leaves more than 4× margin. The throwing variant stops pylon's grabbing; with a real trigger one lost frame then failed every later grab until the error budget respawned the node (~45 s without the master camera). Grabbing is restarted if another exception stopped it.
+- `RetrieveResult` waits 1000 ms and returns on timeout: exposure ≤ 100 ms + transfer (~31 ms at line rate, ~70 ms paced) + trigger latency (< 1 ms) leaves more than 4× margin. The throwing variant stops pylon's grabbing; with a real trigger one lost frame then failed every later grab until the error budget respawned the node (~45 s without the master camera). Grabbing is restarted if another exception stopped it.
 - `~software_trigger:=false` (launch `visible_software_trigger`) restores pylon's free run, for A/B tests only; no host reference is meaningful then.
 - The fisheye Baslers use the same adapter and get the trigger too. A long exposure lowers their effective rate instead of losing triggers, since each frame is received before the next timer tick. Not tested on them when the change was made (cameras unpowered).
 - Expected trade-off, not measured: auto exposure, gain and white balance now adjust once per second instead of ~27 times, so they need several seconds after a sudden light change.
 
-Auto exposure is capped at 130 ms (`AutoExposureTimeAbsUpperLimit`, hard-coded, previously 150 ms) to limit motion blur. The cap exists only in this ROS1 version; the timing budgets here and in [pairing.md](pairing.md) assume it.
+Auto exposure is capped at 100 ms (`AutoExposureTimeAbsUpperLimit`, hard-coded; 150 ms, then 130 ms before) to limit motion blur. The cap exists only in this ROS1 version; the timing budgets here and in [pairing.md](pairing.md) assume it. With the camera's `GainMinimum` profile the auto functions raise the exposure first and the gain only once the exposure is at its cap, so the cap sets the blur and the gain ceiling (`AutoGainRawUpperLimit`, hard-coded `max_gain_raw`) sets the noise; beyond both the image simply gets darker. Measured on the 2026-11-30 outdoor capture (focal length ~3600 px from the 25.1 deg field of view): by day the exposure stays around 5 ms and the blur is a few pixels; at night, at the cap, steering corrections at 0.5 m/s blur ~6-8 px at 100 ms and turns tens of pixels.
+
+The gain of every frame is stored in its yaml (`gain`): on the acA1600-60gc it is the raw value of GainSelector All (0..95, analog 1..3 plus digital), read from the frame's `ChunkGainAll`. It used to be -1: the driver read that integer node as a float.
 
 ## Basler: exposure start as calibration reference
 
@@ -75,7 +77,7 @@ Budget: Basler ≤ 450 Mbit/s plus FLIR ≤ 250 Mbit/s is at most 70 % of the li
 | FLIR @ 250 Mbit/s | 1500 B | 49.22 µs | 36.91 µs | 10.3 ms (31 % of 33 ms) |
 | FLIR @ 250 Mbit/s | 8192 B | 263.4 µs | 197.5 µs | 10.0 ms |
 
-A paced Basler frame (≤ 130 ms exposure + ~70 ms) stays far inside its 1 s period and the 1 s grab timeout.
+A paced Basler frame (≤ 100 ms exposure + ~70 ms) stays far inside its 1 s period and the 1 s grab timeout.
 
 The parameter is a rate (`gev_max_throughput_mbps`), not a fixed `GevSCPD`, because the right delay depends on the packet size actually used (1500 and 8192 B differ 5× in wire time per packet), and that is negotiated at run time. `gev_packet_delay` sets a raw value when needed.
 

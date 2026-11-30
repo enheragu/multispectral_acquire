@@ -1,8 +1,8 @@
 <launch>
     <!-- DHT22 Temperature/Humidity sensor node -->
     
-    <!-- Serial port (leave empty for auto-detection) -->
-    <arg name="port" default="$(env DHT22_PORT)" />
+    <!-- Serial port, e.g. a /dev/serial/by-id link (empty or DHT22_PORT unset: auto-detection) -->
+    <arg name="port" default="$(optenv DHT22_PORT)" />
     
     <!-- Baudrate (74880 is ESP8266 default) -->
     <arg name="baudrate" default="74880" />

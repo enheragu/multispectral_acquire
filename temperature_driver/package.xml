@@ -17,5 +17,6 @@
   <exec_depend>std_msgs</exec_depend>
   <exec_depend>rospy</exec_depend>
   <exec_depend>python3-serial</exec_depend>
+  <exec_depend>multiespectral_acquire</exec_depend>  <!-- version_info: start-up version line -->
 
 </package>

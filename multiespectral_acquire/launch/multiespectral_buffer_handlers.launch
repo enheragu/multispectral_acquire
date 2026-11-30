@@ -2,101 +2,132 @@
   <!-- Arguments passed from parent launch -->
   <arg name="output_path"/>
   <arg name="main_topic"/>
-  <arg name="ouster_exposure_ns"/>  <!-- Still needed for Ouster (not ImageWithMetadata) -->
+  <!-- Recording switch of this rig (std_msgs/Bool). Each rig has its own so the
+       Multiespectral and Fisheye captures can be started/stopped independently. -->
+  <arg name="recording_control_topic" default="/Multiespectral/recording_enabled"/>
+  <!-- Which frames belong to the recording: the master handler (buffer_visible) publishes
+       per frame whether it wrote it; every other storing handler writes a frame's
+       files iff the master did, so start/stop leaves only complete frames. -->
+  <arg name="frame_record_topic" default="buffer_visible/frame_record"/>
+
+  <!-- Self-recovery: every handler respawns 3 s after it dies. Files are named after the
+       master img_name and written atomically, and the master's frame record decides which
+       frames exist, so a respawned handler simply carries on: the frames that pass while it
+       is down lack its files (all files, if it is the master), nothing is overwritten, and
+       its CSV log continues in the same file. -->
   
+  <!-- Camera crop box of the LiDAR, set by multiespectral_launch.launch (the crop nodes
+       get the same values): the scan pairing measures when the sweep crossed it -->
+  <arg name="fov_enabled"/>
+  <arg name="fov_use_angular"/>
+  <arg name="fov_h_min_deg"/>
+  <arg name="fov_h_max_deg"/>
+  <arg name="fov_v_min_deg"/>
+  <arg name="fov_v_max_deg"/>
+
   <!-- Additional topics -->
   <arg name="gnss_topic" default="/gnss/fix"/>
   <arg name="odom_topic" default="/odometry/combined"/>
+  <arg name="imu_topic" default="/imu/data"/>
+  <!-- GNSS time: sensor_msgs/TimeReference (time_ref = GNSS UTC, header.stamp = host
+       reception), the closest sample is stored in each gnss yaml as gnss_time -->
+  <arg name="gnss_time_reference_topic" default="/time_reference"/>
+  <!-- Optional GGA fix quality topic (any message type), stored as fix_quality; '' = off -->
+  <arg name="gnss_fix_quality_topic" default="/gnss/fix_quality"/>
+  <!-- Raw NMEA sentences logged to gnss_nmea/sentences.csv (idles with a WARN when the
+       message type is not installed) -->
+  <arg name="nmea_topic" default="/gnss/nmea_sentence"/>
+  <arg name="nmea_type" default="nmea_msgs/Sentence"/>
+  <arg name="ouster_imu_topic" default="/ouster/imu"/>
 
-  <arg name="max_time_diff_ouster" value="0.3"/>
+  <arg name="max_time_diff_ouster" value="0.06"/>
+  <!-- Ouster stamps not plausible (PTP not locked: the sensor counts from its boot):
+       pair by arrival time, with the wider former window. The driver publishes a
+       scan ~0.13 s after its stamp (scan start; median wall - stamp measured on
+       /ouster/points). -->
+  <arg name="max_time_diff_ouster_arrival" value="0.3"/>
+  <arg name="ouster_arrival_latency_sec" value="0.13"/>
   
-  <!-- NOTE: For ImageWithMetadata messages, exposure_time is auto-detected from msg.metadata.exposure_time -->
-  <!-- The exposure_time_ns parameter is only needed for non-ImageWithMetadata messages (e.g., Ouster) -->
+  <!-- Every follower is paired to the master's mid-exposure:
+       target = master header.stamp + master metadata.exposure_time / 2 -->
 
   <!-- ========================================================================== -->
   <!-- CAMERAS (direct store) -->
   <!-- ========================================================================== -->
 
   <!-- Visible camera buffer (no main topic = auto store_all) -->
-  <node pkg="multiespectral_acquire" type="buffer_handler_node.py" name="buffer_visible" output="screen">
+  <node pkg="multiespectral_acquire" type="buffer_handler_node.py" name="buffer_visible" output="screen"
+        respawn="true" respawn_delay="3">
     <param name="handler_type" value="image"/>
     <param name="data_topic" value="visible_camera/image_with_metadata"/>
     <param name="output_path" value="$(arg output_path)/visible"/>
+    <param name="recording_control_topic" value="$(arg recording_control_topic)"/>
   </node>
 
   <!-- LWIR camera buffer (synced with visible as main reference) -->
-  <node pkg="multiespectral_acquire" type="buffer_handler_node.py" name="buffer_lwir" output="screen">
+  <node pkg="multiespectral_acquire" type="buffer_handler_node.py" name="buffer_lwir" output="screen"
+        respawn="true" respawn_delay="3">
     <param name="handler_type" value="image"/>
     <param name="data_topic" value="lwir_camera/image_with_metadata"/>
     <param name="main_topic" value="$(arg main_topic)"/>
     <param name="output_path" value="$(arg output_path)/lwir"/>
-    <param name="max_time_diff" value="0.1"/>
-    <!-- exposure_time auto-detected from message metadata -->
+    <param name="recording_control_topic" value="$(arg recording_control_topic)"/>
+    <param name="frame_record_topic" value="$(arg frame_record_topic)"/>
+    <!-- 30 Hz: with valid stamps the closest frame is always within 16.7 ms of the
+         target; 25 ms adds margin for the LWIR/visible clock residual (median -4 ms
+         measured). A dropped frame (next one 33 ms away) is not paired rather than
+         paired 33 ms off. -->
+    <param name="max_time_diff" value="0.025"/>
+    <param name="max_wait_sec" value="0.3"/>
+    <!-- Stamps not plausible (FLIR clock not on host time): pair by arrival with
+         the former 0.1 s window; the FLIR frame reaches the host 22-40 ms after its
+         stamp (docs/camera_drivers.md) -->
+    <param name="max_time_diff_arrival" value="0.1"/>
+    <param name="arrival_latency_sec" value="0.03"/>
+    <!-- Paired by its stamp: the A68 metadata exposure_time is not a real
+         exposure (frame-period fallback), so no ~sample_exposure_centre; a measured
+         constant can be set with ~sample_time_offset_sec -->
   </node>
 
   <!-- ========================================================================== -->
-  <!-- LIDAR: Sync-only buffers (raw -> _sync, no disk) -->
-  <!-- These synchronize raw LIDAR data with main reference, output goes to crop nodes -->
+  <!-- LIDAR: scan pairing (raw -> _sync, no disk) -->
+  <!-- ONE handler pairs all five products of a scan with each visible frame, so the
+       products stored for a dataset frame always come from the same scan (they share
+       the scan's header.stamp). A scan's pairing time is its stamp (scan start) plus
+       the scan-centre offset of the camera crop box, measured from the cloud's
+       per-point 't' with the same fov_* values as the crop nodes. Output goes to the
+       crop nodes (multiespectral_lidar_crop.launch). -->
   <!-- ========================================================================== -->
-
-  <!-- LIDAR Range Image: sync only -->
-  <node pkg="multiespectral_acquire" type="buffer_handler_node.py" name="buffer_range_sync" output="screen">
-    <param name="handler_type" value="simple_image"/>
-    <param name="data_topic" value="/ouster/range_image"/>
+  <node pkg="multiespectral_acquire" type="buffer_handler_node.py" name="buffer_ouster_sync" output="screen"
+        respawn="true" respawn_delay="3">
+    <param name="handler_type" value="ouster_scan"/>
+    <param name="label" value="ouster_scan"/>
     <param name="main_topic" value="$(arg main_topic)"/>
-    <param name="output_path" value="$(arg output_path)/lidar_range"/>
+    <!-- not stored here: tells the store handlers whether a frame was recorded -->
+    <param name="recording_control_topic" value="$(arg recording_control_topic)"/>
+    <rosparam param="products">
+      - {name: points,       topic: /ouster/points,       sync_topic: ouster/points_sync}
+      - {name: range_image,  topic: /ouster/range_image,  sync_topic: ouster/range_image_sync}
+      - {name: reflec_image, topic: /ouster/reflec_image, sync_topic: ouster/reflec_image_sync}
+      - {name: signal_image, topic: /ouster/signal_image, sync_topic: ouster/signal_image_sync}
+      - {name: nearir_image, topic: /ouster/nearir_image, sync_topic: ouster/nearir_image_sync}
+    </rosparam>
+    <!-- 10 Hz: scan pairing times are 100 ms apart, so with valid stamps the closest
+         scan is always within 50 ms of the target; 60 ms adds margin for stamp
+         jitter. A missing scan is not replaced by one 100 ms off. -->
     <param name="max_time_diff" value="$(arg max_time_diff_ouster)"/>
-    <param name="exposure_time_ns" value="$(arg ouster_exposure_ns)"/>
-    <param name="store_data" value="false"/>
-    <remap from="/ouster/range_image_sync" to="ouster/range_image_sync"/>
-  </node>
-
-  <!-- LIDAR Reflectivity Image: sync only -->
-  <node pkg="multiespectral_acquire" type="buffer_handler_node.py" name="buffer_reflec_sync" output="screen">
-    <param name="handler_type" value="simple_image"/>
-    <param name="data_topic" value="/ouster/reflec_image"/>
-    <param name="main_topic" value="$(arg main_topic)"/>
-    <param name="output_path" value="$(arg output_path)/lidar_reflec"/>
-    <param name="max_time_diff" value="$(arg max_time_diff_ouster)"/>
-    <param name="exposure_time_ns" value="$(arg ouster_exposure_ns)"/>
-    <param name="store_data" value="false"/>
-    <remap from="/ouster/reflec_image_sync" to="ouster/reflec_image_sync"/>
-  </node>
-
-  <!-- LIDAR Signal Image: sync only -->
-  <node pkg="multiespectral_acquire" type="buffer_handler_node.py" name="buffer_signal_sync" output="screen">
-    <param name="handler_type" value="simple_image"/>
-    <param name="data_topic" value="/ouster/signal_image"/>
-    <param name="main_topic" value="$(arg main_topic)"/>
-    <param name="output_path" value="$(arg output_path)/lidar_signal"/>
-    <param name="max_time_diff" value="$(arg max_time_diff_ouster)"/>
-    <param name="exposure_time_ns" value="$(arg ouster_exposure_ns)"/>
-    <param name="store_data" value="false"/>
-    <remap from="/ouster/signal_image_sync" to="ouster/signal_image_sync"/>
-  </node>
-
-  <!-- LIDAR Near-IR Image: sync only -->
-  <node pkg="multiespectral_acquire" type="buffer_handler_node.py" name="buffer_nearir_sync" output="screen">
-    <param name="handler_type" value="simple_image"/>
-    <param name="data_topic" value="/ouster/nearir_image"/>
-    <param name="main_topic" value="$(arg main_topic)"/>
-    <param name="output_path" value="$(arg output_path)/lidar_nearir"/>
-    <param name="max_time_diff" value="$(arg max_time_diff_ouster)"/>
-    <param name="exposure_time_ns" value="$(arg ouster_exposure_ns)"/>
-    <param name="store_data" value="false"/>
-    <remap from="/ouster/nearir_image_sync" to="ouster/nearir_image_sync"/>
-  </node>
-
-  <!-- PointCloud: sync only -->
-  <node pkg="multiespectral_acquire" type="buffer_handler_node.py" name="buffer_pointcloud_sync" output="screen">
-    <param name="handler_type" value="pointcloud"/>
-    <param name="data_topic" value="/ouster/points"/>
-    <param name="main_topic" value="$(arg main_topic)"/>
-    <param name="output_path" value="$(arg output_path)/lidar_pointcloud"/>
-    <param name="max_time_diff" value="$(arg max_time_diff_ouster)"/>
-    <param name="exposure_time_ns" value="$(arg ouster_exposure_ns)"/>
-    <param name="store_data" value="false"/>
-    <remap from="/ouster/points_sync" to="ouster/points_sync"/>
+    <param name="max_time_diff_arrival" value="$(arg max_time_diff_ouster_arrival)"/>
+    <param name="arrival_latency_sec" value="$(arg ouster_arrival_latency_sec)"/>
+    <!-- the best scan can reach us ~0.12 s after the visible frame (scan published
+         ~0.13 s after its start, the visible ~0.13 s after its exposure start) -->
+    <param name="max_wait_sec" value="0.5"/>
+    <param name="scan_complete_wait_sec" value="0.25"/>
+    <param name="fov_enabled" value="$(arg fov_enabled)"/>
+    <param name="fov_use_angular" value="$(arg fov_use_angular)"/>
+    <param name="fov_h_min_deg" value="$(arg fov_h_min_deg)"/>
+    <param name="fov_h_max_deg" value="$(arg fov_h_max_deg)"/>
+    <param name="fov_v_min_deg" value="$(arg fov_v_min_deg)"/>
+    <param name="fov_v_max_deg" value="$(arg fov_v_max_deg)"/>
   </node>
 
   <!-- ========================================================================== -->
@@ -104,41 +135,67 @@
   <!-- These receive cropped data from crop nodes and store to disk -->
   <!-- No main_topic = auto store_all mode -->
   <!-- img_name is extracted from frame_id (set by buffer_sync, preserved by crop) -->
+  <!-- The sync provenance (yaml 'sync' key) comes from ~sync_info of the pairing handler -->
   <!-- ========================================================================== -->
 
   <!-- LIDAR Range Image cropped: store -->
-  <node pkg="multiespectral_acquire" type="buffer_handler_node.py" name="buffer_range_store" output="screen">
+  <node pkg="multiespectral_acquire" type="buffer_handler_node.py" name="buffer_range_store" output="screen"
+        respawn="true" respawn_delay="3">
     <param name="handler_type" value="simple_image"/>
     <param name="data_topic" value="ouster/range_image_sync_cropped"/>
+    <!-- pairing provenance of each frame, published by buffer_ouster_sync -->
+    <param name="sync_info_topic" value="buffer_ouster_sync/sync_info"/>
     <param name="output_path" value="$(arg output_path)/lidar_range"/>
+    <param name="recording_control_topic" value="$(arg recording_control_topic)"/>
+    <param name="frame_record_topic" value="$(arg frame_record_topic)"/>
   </node>
 
   <!-- LIDAR Reflectivity Image cropped: store -->
-  <node pkg="multiespectral_acquire" type="buffer_handler_node.py" name="buffer_reflec_store" output="screen">
+  <node pkg="multiespectral_acquire" type="buffer_handler_node.py" name="buffer_reflec_store" output="screen"
+        respawn="true" respawn_delay="3">
     <param name="handler_type" value="simple_image"/>
     <param name="data_topic" value="ouster/reflec_image_sync_cropped"/>
+    <!-- pairing provenance of each frame, published by buffer_ouster_sync -->
+    <param name="sync_info_topic" value="buffer_ouster_sync/sync_info"/>
     <param name="output_path" value="$(arg output_path)/lidar_reflec"/>
+    <param name="recording_control_topic" value="$(arg recording_control_topic)"/>
+    <param name="frame_record_topic" value="$(arg frame_record_topic)"/>
   </node>
 
   <!-- LIDAR Signal Image cropped: store -->
-  <node pkg="multiespectral_acquire" type="buffer_handler_node.py" name="buffer_signal_store" output="screen">
+  <node pkg="multiespectral_acquire" type="buffer_handler_node.py" name="buffer_signal_store" output="screen"
+        respawn="true" respawn_delay="3">
     <param name="handler_type" value="simple_image"/>
     <param name="data_topic" value="ouster/signal_image_sync_cropped"/>
+    <!-- pairing provenance of each frame, published by buffer_ouster_sync -->
+    <param name="sync_info_topic" value="buffer_ouster_sync/sync_info"/>
     <param name="output_path" value="$(arg output_path)/lidar_signal"/>
+    <param name="recording_control_topic" value="$(arg recording_control_topic)"/>
+    <param name="frame_record_topic" value="$(arg frame_record_topic)"/>
   </node>
 
   <!-- LIDAR Near-IR Image cropped: store -->
-  <node pkg="multiespectral_acquire" type="buffer_handler_node.py" name="buffer_nearir_store" output="screen">
+  <node pkg="multiespectral_acquire" type="buffer_handler_node.py" name="buffer_nearir_store" output="screen"
+        respawn="true" respawn_delay="3">
     <param name="handler_type" value="simple_image"/>
     <param name="data_topic" value="ouster/nearir_image_sync_cropped"/>
+    <!-- pairing provenance of each frame, published by buffer_ouster_sync -->
+    <param name="sync_info_topic" value="buffer_ouster_sync/sync_info"/>
     <param name="output_path" value="$(arg output_path)/lidar_nearir"/>
+    <param name="recording_control_topic" value="$(arg recording_control_topic)"/>
+    <param name="frame_record_topic" value="$(arg frame_record_topic)"/>
   </node>
 
   <!-- PointCloud cropped: store -->
-  <node pkg="multiespectral_acquire" type="buffer_handler_node.py" name="buffer_pointcloud_store" output="screen">
+  <node pkg="multiespectral_acquire" type="buffer_handler_node.py" name="buffer_pointcloud_store" output="screen"
+        respawn="true" respawn_delay="3">
     <param name="handler_type" value="pointcloud"/>
     <param name="data_topic" value="ouster/points_sync_cropped"/>
+    <!-- pairing provenance of each frame, published by buffer_ouster_sync -->
+    <param name="sync_info_topic" value="buffer_ouster_sync/sync_info"/>
     <param name="output_path" value="$(arg output_path)/lidar_pointcloud"/>
+    <param name="recording_control_topic" value="$(arg recording_control_topic)"/>
+    <param name="frame_record_topic" value="$(arg frame_record_topic)"/>
   </node>
 
   <!-- ========================================================================== -->
@@ -146,27 +203,90 @@
   <!-- ========================================================================== -->
 
   <!-- GNSS buffer (synced with visible) -->
-  <node pkg="multiespectral_acquire" type="buffer_handler_node.py" name="buffer_gnss" output="screen">
+  <node pkg="multiespectral_acquire" type="buffer_handler_node.py" name="buffer_gnss" output="screen"
+        respawn="true" respawn_delay="3">
     <param name="data_topic" value="$(arg gnss_topic)"/>
     <param name="main_topic" value="$(arg main_topic)"/>
     <param name="output_path" value="$(arg output_path)/gnss"/>
+    <param name="recording_control_topic" value="$(arg recording_control_topic)"/>
+    <param name="frame_record_topic" value="$(arg frame_record_topic)"/>
+    <!-- closest GNSS time reference (and fix quality, if configured) in each yaml -->
+    <param name="time_reference_topic" value="$(arg gnss_time_reference_topic)"/>
+    <param name="fix_quality_topic" value="$(arg gnss_fix_quality_topic)"/>
+    <!-- 1 Hz sensors: wait up to one period + margin for the first sample after the
+         target, then take the closest (|delta| <= 0.5 s instead of 0.3-0.9 s stale) -->
     <param name="max_time_diff" value="1.5"/>
+    <param name="max_wait_sec" value="1.3"/>
+  </node>
+
+  <!-- Raw NMEA sentences of the GNSS receiver: every sentence received while recording
+       (not per frame), header stamp + arrival + sentence -->
+  <node pkg="multiespectral_acquire" type="buffer_handler_node.py" name="buffer_nmea" output="screen"
+        respawn="true" respawn_delay="3">
+    <param name="handler_type" value="csv_log"/>
+    <param name="data_topic" value="$(arg nmea_topic)"/>
+    <param name="message_type" value="$(arg nmea_type)"/>
+    <param name="output_path" value="$(arg output_path)/gnss_nmea"/>
+    <param name="csv_name" value="sentences.csv"/>
+    <param name="recording_control_topic" value="$(arg recording_control_topic)"/>
   </node>
 
   <!-- Odometry buffer (synced with visible) -->
-  <node pkg="multiespectral_acquire" type="buffer_handler_node.py" name="buffer_odom" output="screen">
+  <node pkg="multiespectral_acquire" type="buffer_handler_node.py" name="buffer_odom" output="screen"
+        respawn="true" respawn_delay="3">
     <param name="data_topic" value="$(arg odom_topic)"/>
     <param name="main_topic" value="$(arg main_topic)"/>
     <param name="output_path" value="$(arg output_path)/odom"/>
-    <param name="max_time_diff" value="1.5"/>
+    <param name="recording_control_topic" value="$(arg recording_control_topic)"/>
+    <param name="frame_record_topic" value="$(arg frame_record_topic)"/>
+    <!-- 20 Hz: the closest pose is normally within 25 ms; the window and the wait
+         leave room for the EKF output lagging its inputs -->
+    <param name="max_time_diff" value="0.5"/>
+    <param name="max_wait_sec" value="0.5"/>
   </node>
 
   <!-- DHT22 buffer (synced with visible) -->
-  <node pkg="multiespectral_acquire" type="buffer_handler_node.py" name="buffer_dht22" output="screen">
+  <node pkg="multiespectral_acquire" type="buffer_handler_node.py" name="buffer_dht22" output="screen"
+        respawn="true" respawn_delay="3">
     <param name="data_topic" value="/dht22/data"/>
     <param name="main_topic" value="$(arg main_topic)"/>
     <param name="output_path" value="$(arg output_path)/dht22"/>
+    <param name="recording_control_topic" value="$(arg recording_control_topic)"/>
+    <param name="frame_record_topic" value="$(arg frame_record_topic)"/>
     <param name="max_time_diff" value="1.5"/>
+    <param name="max_wait_sec" value="1.3"/>
+  </node>
+
+  <!-- IMUs (synced with visible): per-frame yaml with the closest sample (orientation,
+       angular velocity, linear acceleration, covariances, stamp) and every sample
+       received while recording in <folder>/samples.csv -->
+  <!-- UM7 (/imu/data), 20 Hz, stamped by the driver at reception: the closest
+       sample is within 25 ms -->
+  <node pkg="multiespectral_acquire" type="buffer_handler_node.py" name="buffer_imu_um7" output="screen"
+        respawn="true" respawn_delay="3">
+    <param name="handler_type" value="imu"/>
+    <param name="data_topic" value="$(arg imu_topic)"/>
+    <param name="main_topic" value="$(arg main_topic)"/>
+    <param name="output_path" value="$(arg output_path)/imu_um7"/>
+    <param name="recording_control_topic" value="$(arg recording_control_topic)"/>
+    <param name="frame_record_topic" value="$(arg frame_record_topic)"/>
+    <param name="max_time_diff" value="0.1"/>
+    <param name="max_wait_sec" value="0.3"/>
+  </node>
+
+  <!-- Ouster IMU (/ouster/imu), 100 Hz, PTP stamps (lag ~2 ms): the closest sample is
+       within 5 ms -->
+  <node pkg="multiespectral_acquire" type="buffer_handler_node.py" name="buffer_imu_ouster" output="screen"
+        respawn="true" respawn_delay="3">
+    <param name="handler_type" value="imu"/>
+    <param name="data_topic" value="$(arg ouster_imu_topic)"/>
+    <param name="main_topic" value="$(arg main_topic)"/>
+    <param name="output_path" value="$(arg output_path)/imu_ouster"/>
+    <param name="recording_control_topic" value="$(arg recording_control_topic)"/>
+    <param name="frame_record_topic" value="$(arg frame_record_topic)"/>
+    <param name="max_time_diff" value="0.05"/>
+    <param name="max_wait_sec" value="0.3"/>
+    <param name="arrival_latency_sec" value="0.002"/>
   </node>
 
 </launch>

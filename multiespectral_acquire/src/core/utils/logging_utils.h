@@ -4,6 +4,10 @@
 #ifndef LOGGING_UTILS_H
 #define LOGGING_UTILS_H
 
+#include <functional>
+#include <sstream>
+#include <string>
+
 #define ERROR_F "\x1b[31m"
 #define SUCCEED_F "\x1b[32m"
 #define WARN_F "\x1b[33m"

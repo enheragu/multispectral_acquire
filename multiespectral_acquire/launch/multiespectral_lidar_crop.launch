@@ -1,20 +1,23 @@
 <launch>
-  <!-- FOV Configuration Arguments -->
-  <arg name="fov_enabled" default="true"/>
-  <arg name="fov_use_angular" default="true"/>
-  <arg name="fov_h_min_deg" default="-20"/>
-  <arg name="fov_h_max_deg" default="20"/>
-  <arg name="fov_v_min_deg" default="-15"/>
-  <arg name="fov_v_max_deg" default="15"/>
+  <!-- Camera FOV crop: set by multiespectral_launch.launch -->
+  <arg name="fov_enabled"/>
+  <arg name="fov_use_angular"/>
+  <arg name="fov_h_min_deg"/>
+  <arg name="fov_h_max_deg"/>
+  <arg name="fov_v_min_deg"/>
+  <arg name="fov_v_max_deg"/>
 
   <!-- ========================================================================== -->
   <!-- CROP NODES: Process _sync topics from buffer handlers -->
   <!-- Input: ouster/*_sync (synchronized ~5Hz, inside Multiespectral namespace) -->
   <!-- Output: ouster/*_cropped (goes to store buffers) -->
+  <!-- Stateless: each node respawns 3 s after it dies; the frames that pass meanwhile
+       lack that LiDAR product. -->
   <!-- ========================================================================== -->
 
   <!-- PointCloud Crop Node -->
-  <node pkg="multiespectral_acquire" type="pointcloud_crop_node" name="pointcloud_crop" output="screen">
+  <node pkg="multiespectral_acquire" type="pointcloud_crop_node" name="pointcloud_crop" output="screen"
+        respawn="true" respawn_delay="3">
     <param name="input_topic" value="ouster/points_sync"/>
     <remap from="ouster/points_cropped" to="ouster/points_cropped"/>
     
@@ -27,7 +30,8 @@
   </node>
 
   <!-- Range Image Crop Node -->
-  <node pkg="multiespectral_acquire" type="image_crop_node" name="range_image_crop" output="screen">
+  <node pkg="multiespectral_acquire" type="image_crop_node" name="range_image_crop" output="screen"
+        respawn="true" respawn_delay="3">
     <param name="input_topic" value="ouster/range_image_sync"/>
     <remap from="ouster/range_image_cropped" to="ouster/range_image_cropped"/>
     
@@ -40,7 +44,8 @@
   </node>
 
   <!-- Reflectivity Image Crop Node -->
-  <node pkg="multiespectral_acquire" type="image_crop_node" name="reflec_image_crop" output="screen">
+  <node pkg="multiespectral_acquire" type="image_crop_node" name="reflec_image_crop" output="screen"
+        respawn="true" respawn_delay="3">
     <param name="input_topic" value="ouster/reflec_image_sync"/>
     <remap from="ouster/reflec_image_cropped" to="ouster/reflec_image_cropped"/>
     
@@ -53,7 +58,8 @@
   </node>
 
   <!-- Signal Image Crop Node -->
-  <node pkg="multiespectral_acquire" type="image_crop_node" name="signal_image_crop" output="screen">
+  <node pkg="multiespectral_acquire" type="image_crop_node" name="signal_image_crop" output="screen"
+        respawn="true" respawn_delay="3">
     <param name="input_topic" value="ouster/signal_image_sync"/>
     <remap from="ouster/signal_image_cropped" to="ouster/signal_image_cropped"/>
     
@@ -66,7 +72,8 @@
   </node>
 
   <!-- Near-IR Image Crop Node -->
-  <node pkg="multiespectral_acquire" type="image_crop_node" name="nearir_image_crop" output="screen">
+  <node pkg="multiespectral_acquire" type="image_crop_node" name="nearir_image_crop" output="screen"
+        respawn="true" respawn_delay="3">
     <param name="input_topic" value="ouster/nearir_image_sync"/>
     <remap from="ouster/nearir_image_cropped" to="ouster/nearir_image_cropped"/>
     

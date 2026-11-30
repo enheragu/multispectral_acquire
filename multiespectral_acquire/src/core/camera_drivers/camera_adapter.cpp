@@ -11,27 +11,31 @@
 
 #include "camera_adapter.h"
 
+CameraOptions camera_options;
 
-void createTestPattern(cv::Mat& image) 
-{
-    // Chess pattern with red and green
-    cv::rectangle(image, cv::Rect(0, 0, image.cols/2, image.rows/2), 
-                  cv::Scalar(0, 0, 255), -1);  // Rojo
-    cv::rectangle(image, cv::Rect(image.cols/2, 0, image.cols/2, image.rows/2), 
-                  cv::Scalar(0, 255, 0), -1);   // Verde
-    
-
-    cv::putText(image, "TEST PATTERN", 
-                cv::Point(image.cols/4, image.rows/2), 
-                cv::FONT_HERSHEY_DUPLEX, 2.0, 
-                cv::Scalar(255, 255, 255), 5);
-    
-    // Yellow border
-    cv::rectangle(image, cv::Point(10, 10), 
-                  cv::Point(image.cols-10, image.rows-10), 
-                  cv::Scalar(0, 255, 255), 8);  // Amarillo grueso
+namespace {
+/** Until the node sets its logger: one line per message on stderr. */
+class StderrLogger : public Logger {
+public:
+    void debug(const std::string&) override {}
+    void info(const std::string& msg) override { std::cerr << msg << std::endl; }
+    void warn(const std::string& msg) override { std::cerr << "[WARN] " << msg << std::endl; }
+    void error(const std::string& msg) override { std::cerr << "[ERROR] " << msg << std::endl; }
+    void fatal(const std::string& msg) override { std::cerr << "[FATAL] " << msg << std::endl; }
+};
+std::shared_ptr<Logger> g_adapter_logger;
 }
 
+Logger& adapterLog()
+{
+    static StderrLogger fallback;
+    return g_adapter_logger ? *g_adapter_logger : fallback;
+}
+
+void setAdapterLogger(std::shared_ptr<Logger> logger)
+{
+    g_adapter_logger = logger;
+}
 
 bool CameraAdapter::init(int frame_rate)
 {    
@@ -74,9 +78,24 @@ bool CameraAdapter::changeFrameRate(int frame_rate)
 
 CameraAdapter::~CameraAdapter(void)
 {   
+    // Also runs when a derived constructor throws (failed init), so it must cope
+    // with a partially initialized camera and must not throw.
     const std::scoped_lock<std::mutex> lock(camera_mutex);
-    logger_->info_stream() << "[CameraAdapter::~CameraAdapter] Closing camera " << getName() << " on destructor.";
-    bool result = closeCamera();
+    bool result = false;
+    try
+    {
+        if (logger_) logger_->info_stream() << "[CameraAdapter::~CameraAdapter] Closing camera " << getName() << " on destructor.";
+        result = closeCamera();
+    }
+    catch (const std::exception& e)
+    {
+        adapterLog().error_stream() << "[CameraAdapter::~CameraAdapter] Exception closing camera: " << e.what();
+    }
+    catch (...)
+    {
+        adapterLog().error_stream() << "[CameraAdapter::~CameraAdapter] Unknown exception closing camera.";
+    }
+    if (!logger_) return;
     if(!result) logger_->error_stream() << "[CameraAdapter::~CameraAdapter] Could not finish correctly " << getName() << " camera.";
     if(result) logger_->info_stream() << "[CameraAdapter::~CameraAdapter] Correctly finished " << getName() << " camera.";
 }
@@ -96,39 +115,3 @@ bool CameraAdapter::grabImage(cv::Mat& curr_image, ImageMetadata& metadata)
     if(!result) logger_->error_stream() << "[CameraAdapter::grabImage] Could not acquire image from " << getName() << " camera.";
     return result;
 }
-
-// Not in use anymore :)
-// bool CameraAdapter::storeImage(cv::Mat& curr_image, ImageMetadata& metadata)
-// {
-//     if (!curr_image.empty()) 
-//     {
-//         const std::scoped_lock<std::mutex> lock(camera_mutex);
-//         std::ostringstream oss;
-//         oss << std::setfill('0') << std::setw(6) << this->captured_images;
-//         metadata.img_name = getType() + "_" + oss.str();
-//         this->captured_images++;
-
-//         std::ostringstream filename;
-//         filename << this->img_path << "/" << metadata.img_name;
-//         cv::imwrite(filename.str().c_str()+std::string(".png"), curr_image);
-
-//         metadata.saveYaml(filename.str().c_str()+std::string(".yaml"));
-        
-//         logger_->debug_stream() << "[CameraAdapter::storeImage] Stored image.";
-//     } 
-//     return true;
-// }
-
-// bool CameraAdapter::grabPublishImage(cv::Mat& curr_image, ImageMetadata& metadata)
-// {
-//     logger_->debug_stream() << "[CameraAdapter::grabPublishImage] Grabbing image.";
-//     bool result = grabImage(curr_image, metadata);
-//     if (!result) logger_->error_stream() << "[CameraAdapter::grabPublishImage] Could not grab image from " << getName() << " camera.";
-//     if (result)
-//     {
-//         result = publishImage(curr_image, metadata);
-//     }
-//     if (!result) logger_->error_stream() << "[CameraAdapter::grabPublishImage] Could not publish image from " << getName() << " camera.";
-//     logger_->debug_stream() << "[CameraAdapter::grabPublishImage] Image processed.";
-//     return result;
-// }

@@ -46,6 +46,7 @@ flowchart LR
         GNSS_DRV["GNSS driver"]
         ODO_DRV["Odometry"]
         DHT_NODE["dht22_node.py<br/>(temperature_driver)"]
+        IMU_DRV["UM7 driver ·<br/>Ouster IMU"]
     end
 
     subgraph CROP["C++ FOV Crop"]
@@ -56,10 +57,11 @@ flowchart LR
     subgraph BUF["Python Buffer Handlers — buffer_handler_node.py"]
         B_VIS["Buffer Visible<br/>(store_all)"]
         B_LWIR["Buffer LWIR"]
-        B_LIDAR["Buffer LIDAR ×5<br/>(sync → crop → store)"]
+        B_LIDAR["Buffer LIDAR<br/>(1 scan pairing → crop ×5 → store ×5)"]
         B_GNSS["Buffer GNSS"]
         B_ODO["Buffer Odom"]
         B_DHT["Buffer DHT22"]
+        B_IMU["Buffer IMU ×2"]
     end
 
     subgraph DISK["Disk — configured_path / mult_session /"]
@@ -69,11 +71,15 @@ flowchart LR
         D_GNSS[("gnss/")]
         D_ODO[("odom/")]
         D_DHT[("dht22/")]
+        D_IMU[("imu_um7/ · imu_ouster/<br/>(+ samples.csv)")]
+        D_SESS[("session_info.yaml · session_summary.yaml<br/>tf_static.yaml · ouster_metadata.json")]
     end
 
-    subgraph CTRL["Control — GUI :5051"]
+    subgraph CTRL["Control — GUI :5051 · session services"]
         GUI["Web GUI"]
-        REC(["recording_enabled<br/>Bool"])
+        REC(["recording_control<br/>(set_recording)<br/>/Multiespectral/recording_enabled"])
+        SMETA["session_metadata"]
+        SMON["storage_monitor"]
     end
 
     CAM_VIS --> VIS_CORE --> VIS_NODE
@@ -107,6 +113,14 @@ flowchart LR
     GUI --> REC
     REC -.->|enable · disable| BUF
 
+    IMU_DRV --> B_IMU
+    VIS_NODE -.->|master trigger| B_IMU
+    B_IMU --> D_IMU
+
+    REC -.-> SMETA
+    SMETA --> D_SESS
+    SMON -.->|disk_writable| BUF
+
     style HW fill:#e8e8e8,stroke:#888,color:#333
     style DRV fill:#a8d5ff,stroke:#4a90d9,color:#1a3a5c
     style ROS_DRV fill:#c5e0f7,stroke:#4a90d9,color:#1a3a5c
@@ -116,8 +130,8 @@ flowchart LR
     style DISK fill:#f5deb3,stroke:#c8a050,color:#5a4010
     style CTRL fill:#ffcc99,stroke:#e6a040,color:#5a3510
 
-    linkStyle 17,18,19,20,21 stroke:#e05050,stroke-width:2,stroke-dasharray:5
-    linkStyle 29 stroke:#e6a040,stroke-width:2,stroke-dasharray:5
+    linkStyle 17,18,19,20,21,31 stroke:#e05050,stroke-width:2,stroke-dasharray:5
+    linkStyle 29,33 stroke:#e6a040,stroke-width:2,stroke-dasharray:5
 ```
 
 ## Architecture — Fisheye Setup
@@ -146,27 +160,33 @@ flowchart LR
         OUSTER_DRV["Ouster driver<br/>(ouster_ros)"]
         GNSS_DRV["GNSS driver"]
         ODO_DRV["Odometry"]
+        IMU_DRV["UM7 driver ·<br/>Ouster IMU"]
     end
 
     subgraph BUF["Python Buffer Handlers"]
         B_FRONT["Buffer Frontal<br/>(store_all)"]
         B_REAR["Buffer Rear"]
-        B_PC["Buffer Pointcloud"]
+        B_PC["Buffer Pointcloud<br/>(sweep-centre pairing)"]
         B_GNSS["Buffer GNSS"]
         B_ODO["Buffer Odom"]
+        B_IMU["Buffer IMU ×2"]
     end
 
     subgraph DISK["Disk — configured_path / pr_session /"]
         D_FRONT[("frontal/")]
         D_REAR[("rear/")]
-        D_PC[("pointcloud/")]
+        D_PC[("lidar_pointcloud/")]
         D_GNSS[("gnss/")]
         D_ODO[("odom/")]
+        D_IMU[("imu_um7/ · imu_ouster/<br/>(+ samples.csv)")]
+        D_SESS[("session_info.yaml · session_summary.yaml<br/>tf_static.yaml · ouster_metadata.json")]
     end
 
-    subgraph CTRL["Control — GUI :5052"]
+    subgraph CTRL["Control — GUI :5052 · session services"]
         GUI["Web GUI"]
-        REC(["recording_enabled<br/>Bool"])
+        REC(["recording_control<br/>(set_recording)<br/>/Fisheye/recording_enabled"])
+        SMETA["session_metadata"]
+        SMON["storage_monitor"]
     end
 
     CAM_FRONT --> VIS_CORE_F --> FRONT_NODE
@@ -195,6 +215,14 @@ flowchart LR
     GUI --> REC
     REC -.->|enable · disable| BUF
 
+    IMU_DRV --> B_IMU
+    FRONT_NODE -.->|master trigger| B_IMU
+    B_IMU --> D_IMU
+
+    REC -.-> SMETA
+    SMETA --> D_SESS
+    SMON -.->|disk_writable| BUF
+
     style HW fill:#e8e8e8,stroke:#888,color:#333
     style DRV fill:#a8d5ff,stroke:#4a90d9,color:#1a3a5c
     style ROS_DRV fill:#c5e0f7,stroke:#4a90d9,color:#1a3a5c
@@ -203,11 +231,11 @@ flowchart LR
     style DISK fill:#f5deb3,stroke:#c8a050,color:#5a4010
     style CTRL fill:#ffcc99,stroke:#e6a040,color:#5a3510
 
-    linkStyle 12,13,14,15 stroke:#e05050,stroke-width:2,stroke-dasharray:5
-    linkStyle 22 stroke:#e6a040,stroke-width:2,stroke-dasharray:5
+    linkStyle 12,13,14,15,24 stroke:#e05050,stroke-width:2,stroke-dasharray:5
+    linkStyle 22,26 stroke:#e6a040,stroke-width:2,stroke-dasharray:5
 ```
 
-**Legend** (both diagrams): <span style="color:#4a90d9">blue</span> = C++ nodes (core + ROS layer) · <span style="color:#5aa55a">green</span> = Python buffers · <span style="color:#c8a050">tan</span> = disk · <span style="color:#e6a040">orange dashed</span> = recording control · <span style="color:#e05050">red dashed</span> = master trigger · gray = external drivers / hardware
+**Legend** (both diagrams): <span style="color:#4a90d9">blue</span> = C++ nodes (core + ROS layer) · <span style="color:#5aa55a">green</span> = Python buffers · <span style="color:#c8a050">tan</span> = disk · <span style="color:#e6a040">orange dashed</span> = recording control (the GUI calls `recording_control`, the only publisher of the switch) · <span style="color:#e05050">red dashed</span> = master trigger · gray = external drivers / hardware
 
 **Key differences**: the multiespectral setup adds FOV crop nodes between the Ouster driver and the buffers (2-stage LIDAR pipeline), uses a FLIR thermal camera as slave with PTP, and includes the DHT22 sensor. The fisheye setup uses two Basler cameras (no PTP, no crop), stores raw pointclouds directly, and has no temperature sensor.
 
@@ -215,7 +243,7 @@ flowchart LR
 
 The camera drivers use a **two-layer architecture**: `core/` (pure C++, ROS-independent) handles all SDK interaction, while `camera_handler_node.cpp` is a thin ROS wrapper. See [multiespectral_acquire/README.md](multiespectral_acquire/README.md) for details. This makes migrating from ROS1 to ROS2 a matter of replacing only the thin wrapper.
 
-**The master camera (Basler) drives all synchronization**: every time it captures a frame, each buffer handler finds the closest matching frame from its slave sensor within a configurable time window and stores the synchronized pair. The `recording_enabled` topic controls all buffers at once.
+**The master camera (Basler) drives all synchronization**: every frame it captures is the target for all other sensors, at its mid-exposure (stamp + exposure/2). Each follower handler waits (bounded) until it has a sample at or after that instant, then stores the closest one if it lies within the follower's window; the LiDAR is paired as a whole scan, at the instant its sweep crossed the camera FOV. Every stored yaml records how it was paired (`sync:` block, see [multiespectral_acquire/README.md](multiespectral_acquire/README.md#python-buffer-handler)). Each rig has its own recording switch, `/Multiespectral/recording_enabled` and `/Fisheye/recording_enabled`, owned by the rig's `recording_control` node; the GUIs and the web manager switch it through its service. The rig's session services also write the session files and gate every write on the dataset disk's health ([multiespectral_acquire/README_session_services.md](multiespectral_acquire/README_session_services.md)).
 
 ### Multiespectral GUI (desktop view, with LIDAR displayed)
 
@@ -229,8 +257,8 @@ The GUI is responsive — works on desktop and mobile. See [multiespectral_acqui
 
 ### Multiespectral
 ```bash
-# Auto-timestamped session
-./multiespectral_acquire/scripts/launch_multiespectral_with_timestamp.sh
+# Auto-timestamped session (extra name:=value arguments go to roslaunch)
+rosrun multiespectral_acquire launch_with_timestamp.sh multiespectral
 
 # Or manual
 roslaunch multiespectral_acquire multiespectral_launch.launch session_folder:="my_session"
@@ -242,6 +270,9 @@ roslaunch multiespectral_acquire_gui multiespectral_gui_launch.launch
 ### Fisheye
 ```bash
 # Auto-timestamped session
+rosrun multiespectral_acquire launch_with_timestamp.sh fisheye
+
+# Or manual
 roslaunch multiespectral_acquire fisheye_launch.launch session_folder:="my_fisheye_session"
 
 # GUI (port 5052)
@@ -250,9 +281,10 @@ roslaunch multiespectral_acquire_gui fisheye_gui_launch.launch
 
 ### Recording control
 ```bash
-# Via topic
-rostopic pub /<namespace>/recording_enabled std_msgs/Bool "data: true"
-rostopic pub /<namespace>/recording_enabled std_msgs/Bool "data: false"
+# One switch per rig (<namespace> = Multiespectral or Fisheye); the other rig is not
+# affected. Call the rig's service, never publish on <namespace>/recording_enabled.
+rosservice call /<namespace>/recording_control/set_recording "data: true"
+rosservice call /<namespace>/recording_control/set_recording "data: false"
 
 # Or use the web GUI
 ```
@@ -264,26 +296,39 @@ Each session creates a folder with one subfolder per sensor type:
 ### Multiespectral
 ```
 <configured_path>/mult_<session>/
+├── session_info.yaml     # per recording start: clock and PTP state, time domains, software/device versions, launch, rosparam
+├── session_summary.yaml  # recording intervals, per-folder file counts, zero-byte and incomplete frames
+├── tf_static.yaml        # static transforms
+├── ouster_metadata.json  # LiDAR metadata as the ouster-ros driver returns it
 ├── visible/           # PNG + YAML per frame (master, all stored)
 ├── lwir/              # PNG + YAML (synced to visible master)
 ├── lidar_range/       # Cropped range depth images
 ├── lidar_reflec/      # Cropped reflectivity images
 ├── lidar_signal/      # Cropped signal strength images
 ├── lidar_nearir/      # Cropped near-IR images
-├── lidar_pointcloud/  # BIN + YAML (cropped 3D point clouds)
-├── gnss/              # YAML (GPS fixes, synced to master)
+├── lidar_pointcloud/  # BIN (raw PointCloud2 data, lossless) + YAML (its layout; cropped clouds)
+├── gnss/              # YAML (GPS fix + GNSS time reference, synced to master; fix_valid false = no position)
+├── gnss_nmea/         # sentences.csv (every raw NMEA sentence while recording)
 ├── odom/              # YAML (odometry, synced to master)
-└── dht22/             # YAML (temperature + humidity, synced to master)
+├── dht22/             # YAML (temperature + humidity, synced to master)
+├── imu_um7/           # YAML per frame (closest UM7 sample) + samples.csv (every sample)
+└── imu_ouster/        # YAML per frame (closest Ouster IMU sample) + samples.csv
 ```
+
+All five `lidar_*` files of a frame come from the same Ouster scan. Every yaml has a `sync:` block with the pairing provenance (target, matched time, delta, time source, camera time domains). A frame is either complete (in every folder whose sensor had a sample) or absent: the visible camera's handler decides which frames belong to the recording. Files are written atomically and fsynced, and nothing is written while the storage monitor reports the disk as not writable. Format and integrity rules: [multiespectral_acquire/docs/dataset.md](multiespectral_acquire/docs/dataset.md). `scripts/launch_with_timestamp.sh` never reuses a session folder: a restart within the same minute gets `_2`, `_3`, ...
 
 ### Fisheye
 ```
 <configured_path>/pr_<session>/
+├── session_info.yaml, session_summary.yaml, tf_static.yaml, ouster_metadata.json
 ├── frontal/           # PNG + YAML per frame (master, all stored)
 ├── rear/              # PNG + YAML (synced to frontal master)
-├── pointcloud/        # BIN + YAML (raw, synced to master)
+├── lidar_pointcloud/  # BIN (raw PointCloud2 data) + YAML (full cloud, synced to master at its sweep centre)
 ├── gnss/              # YAML (synced to master)
-└── odom/              # YAML (synced to master)
+├── gnss_nmea/         # sentences.csv
+├── odom/              # YAML (synced to master)
+├── imu_um7/           # YAML per frame + samples.csv
+└── imu_ouster/        # YAML per frame + samples.csv
 ```
 
 ## Dependencies
@@ -310,12 +355,12 @@ The GUI is **generic and configurable** via ROS parameters — camera names, top
 | Fisheye | 5052 | `fisheye_gui_launch.launch` | Frontal | Rear |
 
 Features:
-- Real-time recording status (IDLE / RECORDING REQUESTED / RECORDING / STOP REQUESTED)
+- Real-time recording status: IDLE (no images) / READY (images flowing, not recording) / RECORDING / RECORDING REQUESTED (recording on but no images)
 - Live camera preview synced at master rate
 - Dynamic LIDAR visibility (shows/hides based on topic availability)
 - Frame rate monitoring and image counter per sensor
 
-**Note:** GUI subscribes to `_sync` topics — images only appear when recording is active.
+**Note:** GUI subscribes to `_sync` topics. The buffer handlers republish them whether or not recording is enabled, so images (and READY) appear as soon as the acquisition launch runs; recording only controls storage.
 
 ### Custom Configuration
 

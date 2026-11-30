@@ -10,6 +10,7 @@
 #include <opencv2/opencv.hpp>
 
 #include "core/utils/logging_utils.h"
+#include "ros_utils/package_version.h"
 #include "ros_utils/ros_logger.h"
 
 class ImageCropNode {
@@ -39,6 +40,7 @@ class ImageCropNode {
 public:
     ImageCropNode() : nh_(), pnh_("~"), it_(nh_), fov_computed_(false) {
         logger_ = std::make_shared<RosLogger>();
+        logger_->info_stream() << "[ImageCropNode] " << package_version::versionLine("multiespectral_acquire");
         
         // Parameters
         pnh_.param<std::string>("input_topic", input_topic_, "");

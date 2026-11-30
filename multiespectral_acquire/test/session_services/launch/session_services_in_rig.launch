@@ -1,0 +1,20 @@
+<launch>
+  <!-- session_services.launch included inside a rig group, as in multiespectral_launch.launch -->
+  <arg name="output_path"/>
+  <arg name="dataset_root"/>
+  <arg name="mount_point"/>
+  <group ns="Multiespectral">
+    <include file="$(find multiespectral_acquire)/launch/session_services.launch">
+      <arg name="output_path" value="$(arg output_path)"/>
+      <arg name="recording_control_topic" value="/Multiespectral/recording_enabled"/>
+      <arg name="dataset_root" value="$(arg dataset_root)"/>
+      <arg name="mount_point" value="$(arg mount_point)"/>
+      <arg name="low_space_gb" value="0"/>
+      <arg name="min_free_gb" value="0"/>
+      <arg name="probe_period" value="0.5"/>
+      <arg name="ouster_ptp_url" value="http://127.0.0.1:9/api/v1/time/ptp"/>
+      <arg name="software_packages" value="[multiespectral_acquire]"/>
+      <arg name="test_utils_path" value=""/>
+    </include>
+  </group>
+</launch>

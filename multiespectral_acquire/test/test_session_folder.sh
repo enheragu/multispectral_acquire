@@ -1,0 +1,55 @@
+#!/usr/bin/env bash
+# scripts/launch_with_timestamp.sh: session folder name and roslaunch command.
+#   test/test_session_folder.sh
+# Runs the script with stubbed date (fixed minute), roslaunch (prints its
+# arguments), python3 (the stale node cleanup) and clock_state.sh, in a
+# temporary dataset root. No ROS needed. Checks: a session folder is never
+# reused (_2, _3, ... per rig), _CLOCK-INVALID when the clock is not
+# trustworthy, the launch file and arguments given to roslaunch, the usage
+# error without a rig.
+set -u
+HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+SCRIPT="$HERE/../scripts/launch_with_timestamp.sh"
+TMP=$(mktemp -d)
+trap 'rm -rf "$TMP"' EXIT
+mkdir -p "$TMP/bin" "$TMP/data"
+cat > "$TMP/bin/date" <<'STUB'
+#!/bin/bash
+[ "$1" = "+%d-%m-%Y_%Hh%Mm" ] && { echo "27-11-2026_19h00m"; exit 0; }
+exec /bin/date "$@"
+STUB
+cat > "$TMP/bin/roslaunch" <<'STUB'
+#!/bin/bash
+echo "$*" > "$ROSLAUNCH_ARGS"
+for a in "$@"; do case "$a" in session_folder:=*) echo "${a#session_folder:=}";; esac; done
+STUB
+printf '#!/bin/bash\nexit 0\n' > "$TMP/bin/python3"
+printf '#!/bin/bash\necho ${CLOCK:-ntp_synced}\n' > "$TMP/clock_state.sh"
+chmod +x "$TMP/bin/"* "$TMP/clock_state.sh"
+export ROSLAUNCH_ARGS="$TMP/roslaunch_args"
+fails=0
+say() {   # say <ok> <text>
+    if [ "$1" = 0 ]; then echo "PASS  $2"; else echo "FAIL  $2"; fails=$((fails+1)); fi
+}
+run() {   # run <rig> [args...]: prints the session folder roslaunch got
+    PATH="$TMP/bin:$PATH" HUSKY_CLOCK_STATE_SH="$TMP/clock_state.sh" \
+        bash "$SCRIPT" "$@" dataset_output_path:="$TMP/data" 2>/dev/null | tail -1
+}
+for s in multiespectral:mult_:multiespectral_launch.launch fisheye:pr_:fisheye_launch.launch; do
+    IFS=: read -r rig prefix launch <<< "$s"
+    for want in 27-11-2026_19h00m 27-11-2026_19h00m_2 27-11-2026_19h00m_3; do
+        got=$(run "$rig")
+        [ "$got" = "$want" ]; say $? "$rig -> $got (expected $want)"
+        mkdir -p "$TMP/data/$prefix$got"
+    done
+    args=$(cat "$ROSLAUNCH_ARGS")
+    [ "$args" = "--sigint-timeout 35 multiespectral_acquire $launch session_folder:=27-11-2026_19h00m_3 dataset_output_path:=$TMP/data --wait" ]
+    say $? "$rig roslaunch arguments: $args"
+done
+rm -rf "$TMP/data/"*
+got=$(CLOCK=invalid run multiespectral)
+[ "$got" = 27-11-2026_19h00m_CLOCK-INVALID ]; say $? "clock earlier than the last known-good time -> $got"
+PATH="$TMP/bin:$PATH" bash "$SCRIPT" >/dev/null 2>&1
+[ $? = 2 ]; say $? "no rig: usage error (exit 2)"
+[ $fails -eq 0 ] && echo "RESULT: PASS" || echo "RESULT: FAIL ($fails)"
+exit $fails

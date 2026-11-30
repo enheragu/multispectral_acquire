@@ -3,8 +3,31 @@
  */
 
 
+#include <chrono>
+#include <cstdlib>
+#include <random>
+#include <thread>
+
 #include "camera_adapter.h"
 #include "core/utils/image_metadata.h"
+
+/**
+ * Test knobs (environment variables, dummy adapter only) to emulate a
+ * software-triggered camera, e.g. for the phase-aligned trigger tests:
+ *   DUMMY_LATENCY_MS       exposure starts this long after the acquire call (default 0)
+ *   DUMMY_JITTER_MS        +- uniform jitter on that latency (default 0)
+ *   DUMMY_EXPOSURE_MS      exposure time (default 0.01 = 10 us, the old fixed value)
+ *   DUMMY_EXPOSURE_ALT_MS  second exposure value to switch to (default: none)
+ *   DUMMY_EXPOSURE_SWITCH  frames between exposure switches (default 0 = never)
+ *   DUMMY_TRANSFER_MS      readout/transfer time after the exposure ends (default 0)
+ * The call returns once the emulated frame is "received" (latency + exposure
+ * + transfer), like a real grab.
+ */
+static double envMs(const char* name, double fallback)
+{
+    const char* value = std::getenv(name);
+    return value ? std::atof(value) : fallback;
+}
 
 // Global variable to control PTP behavior (set by camera_handler_node)
 bool force_disable_ptp = false;
@@ -46,6 +69,25 @@ std::string getType()
     return "dummy";
 }
 
+/**
+ * @brief Time domain of the published stamps (see camera_adapter.h): synthetic
+ *        host-clock stamps, not related to any exposure.
+ */
+std::string getTimeDomain()
+{
+    return time_domain::kUncalibrated;
+}
+
+/**
+ * @brief Identity of the camera (see camera_adapter.h): only the model is known
+ */
+DeviceInfo getDeviceInfo()
+{
+    DeviceInfo info;
+    info.model = model_name;
+    return info;
+}
+
 
 
 /**
@@ -56,7 +98,7 @@ bool initCamera(int frame_rate, std::string camera_ip)
 {   
     int result = false;
 
-    std::cerr << "[DummyAdapter::initCamera] Dummy camera detected with " <<std::string(camera_ip) << " IP."  << std::endl;
+    adapterLog().info_stream() << "[DummyAdapter::initCamera] Dummy camera detected with " <<std::string(camera_ip) << " IP.";
     std::cout << "[DummyAdapter::initCamera] Acquisition mode set to continuous with " << std::to_string(frame_rate) << " frame rate." << std::endl;
 
     result = true;
@@ -100,27 +142,6 @@ bool endAcquisition()
 }
 
 /**
- * @brief Configure camera as Master to be synchronized through hardware trigger
- * @return true or false depending on image acquisition
- */
-bool setAsMaster()
-{
-    std::cout << "[DummyAdapter::setAsMaster] Set as master called for Dummy camera" << std::endl;
-    return true;
-}   
-
-
-/**
- * @brief Configure camera as Slave to be synchronized through hardware trigger
- * @return true or false depending on image acquisition
- */
-bool setAsSlave() 
-{
-    std::cout << "[DummyAdapter::setAsSlave] Set as slave called for Dummy camera" << std::endl;
-    return true;
-}
-
-/**
  * @brief Function that handles image acquisition. Returns image in CV format.
  * @param image CV mat reference to be filled with image
  * @return true or false depending on image acquisition
@@ -133,16 +154,34 @@ bool acquireImage(cv::Mat& image, ImageMetadata& metadata)
     /****************************
     **   Set dummy metadata    **
     *****************************/
-    // Set timestamps
-    auto now = std::chrono::system_clock::now();
-    auto nanos = std::chrono::duration_cast<std::chrono::nanoseconds>(now.time_since_epoch()).count();
+    // Emulated trigger -> exposure -> transfer (see the test knobs above)
+    static const double latency_ms = envMs("DUMMY_LATENCY_MS", 0.0);
+    static const double jitter_ms = envMs("DUMMY_JITTER_MS", 0.0);
+    static const double exposure_ms = envMs("DUMMY_EXPOSURE_MS", 0.01);
+    static const double exposure_alt_ms = envMs("DUMMY_EXPOSURE_ALT_MS", -1.0);
+    static const int exposure_switch = static_cast<int>(envMs("DUMMY_EXPOSURE_SWITCH", 0.0));
+    static const double transfer_ms = envMs("DUMMY_TRANSFER_MS", 0.0);
+    static std::mt19937 rng(1);
+    std::uniform_real_distribution<double> jitter(-jitter_ms, jitter_ms);
+
+    const auto call = std::chrono::system_clock::now();
+    const double this_latency_ms = std::max(0.0, latency_ms + (jitter_ms > 0 ? jitter(rng) : 0.0));
+    const bool use_alt = exposure_alt_ms > 0 && exposure_switch > 0 && (frame_id / exposure_switch) % 2 == 1;
+    const double this_exposure_ms = use_alt ? exposure_alt_ms : exposure_ms;
+
+    // Set timestamps: exposure start in host time
+    auto start = call + std::chrono::nanoseconds(static_cast<int64_t>(this_latency_ms * 1e6));
+    auto nanos = std::chrono::duration_cast<std::chrono::nanoseconds>(start.time_since_epoch()).count();
     metadata.camera_timestamp = static_cast<uint64_t>(nanos);
     
     metadata.frameCounter = frame_id++;
     metadata.width = 640;
     metadata.height = 480;
     metadata.pixelFormat = "CV_8UC1";
-    metadata.exposureTime = 10000.0; // Exposure
+    metadata.setExposure(static_cast<uint64_t>(this_exposure_ms * 1e6));  // ns, also sets half_exposure_timestamp
+
+    const double grab_ms = this_latency_ms + this_exposure_ms + transfer_ms;
+    if (grab_ms > 0.05) std::this_thread::sleep_until(call + std::chrono::nanoseconds(static_cast<int64_t>(grab_ms * 1e6)));
 
     image = cv::Mat::zeros(metadata.height, metadata.width, CV_8UC1);
 

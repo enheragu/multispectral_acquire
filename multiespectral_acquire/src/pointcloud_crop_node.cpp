@@ -7,6 +7,8 @@
 #include <sensor_msgs/PointCloud2.h>
 #include <cmath>
 
+#include "ros_utils/package_version.h"
+
 class PointCloudCropNode {
     ros::NodeHandle nh_;
     ros::NodeHandle pnh_;
@@ -27,6 +29,7 @@ class PointCloudCropNode {
     
 public:
     PointCloudCropNode() : nh_(), pnh_("~"), fov_computed_(false) {
+        ROS_INFO("[PointCloudCropNode] %s", package_version::versionLine("multiespectral_acquire").c_str());
         // Parameters
         pnh_.param<std::string>("input_topic", input_topic_, "/ouster/points");
         

@@ -1,7 +1,12 @@
 #!/usr/bin/env python3
 """
 ROS node for reading temperature and humidity from ESP8266 + DHT22 via serial.
-Automatically detects the serial port by looking for common ESP8266 USB chips.
+
+The port is ~port (launch: $DHT22_PORT, a /dev/serial/by-id link) or, when
+empty, the first USB serial adapter with the USB id of an ESP8266 board's
+bridge chip. The FTDI FT232 (0403:6001) is not one of them: the UM7 IMU of the
+Husky uses it, and opening another device's port changes its baud rate. When
+no port is found the node logs an ERROR and keeps looking.
 """
 
 import rospy
@@ -9,13 +14,18 @@ import serial
 import serial.tools.list_ports
 import re
 from temperature_driver.msg import TemperatureHumidity
+try:
+    from multiespectral_acquire.version_info import version_line
+except ImportError as e:  # helper missing: log it, keep measuring
+    def version_line(name, error=str(e)):
+        return '%s (version unknown: %s)' % (name, error)
 
 
-# Common USB VID:PID for ESP8266 boards
+# USB VID:PID of the bridge chips of ESP8266 boards. Not the FTDI FT232
+# (0403:6001): the UM7 IMU uses it.
 ESP8266_USB_IDS = [
-    (0x1A86, 0x7523),  # CH340
+    (0x1A86, 0x7523),  # CH340 (the NodeMCU of the Husky)
     (0x10C4, 0xEA60),  # CP2102
-    (0x0403, 0x6001),  # FTDI FT232
     (0x1A86, 0x55D4),  # CH9102
 ]
 
@@ -23,30 +33,17 @@ ESP8266_USB_IDS = [
 def find_esp8266_port():
     """
     Auto-detect the ESP8266 serial port by USB VID:PID.
-    Returns the device path or None if not found.
+    Returns the device path or None if not found. (No guess from old kernel
+    messages: a ttyUSB number seen there may belong to another device now.)
     """
-    ports = serial.tools.list_ports.comports()
-    
-    for port in ports:
-        for vid, pid in ESP8266_USB_IDS:
-            if port.vid == vid and port.pid == pid:
-                rospy.loginfo(f"Found ESP8266 on {port.device} ({port.description})")
-                return port.device
-    
-    # Fallback: check dmesg for CH340/CP210x
-    try:
-        import subprocess
-        dmesg = subprocess.check_output(['dmesg'], stderr=subprocess.DEVNULL, text=True)
-        # Look for CH340 or CP210x attached
-        match = re.search(r'(ch34[0-9]|cp210x).*attached to (ttyUSB\d+)', dmesg, re.IGNORECASE)
-        if match:
-            port = f"/dev/{match.group(2)}"
-            rospy.loginfo(f"Found ESP8266 via dmesg on {port}")
-            return port
-    except Exception as e:
-        rospy.logwarn(f"dmesg fallback failed: {e}")
-    
-    return None
+    found = [p for p in serial.tools.list_ports.comports() if (p.vid, p.pid) in ESP8266_USB_IDS]
+    if not found:
+        return None
+    if len(found) > 1:
+        rospy.logwarn(f"Several ESP8266-like serial adapters: {[p.device for p in found]}; using "
+                      f"{found[0].device} (set ~port / DHT22_PORT to choose)")
+    rospy.loginfo(f"Found ESP8266 on {found[0].device} ({found[0].description})")
+    return found[0].device
 
 
 def parse_sensor_data(line):
@@ -71,6 +68,7 @@ def parse_sensor_data(line):
 class DHT22Node:
     def __init__(self):
         rospy.init_node('dht22', anonymous=False)
+        rospy.loginfo(version_line('temperature_driver'))
         
         # Parameters
         self.port = rospy.get_param('~port', '')  # Empty = auto-detect
@@ -90,7 +88,9 @@ class DHT22Node:
         if not port:
             port = find_esp8266_port()
             if not port:
-                rospy.logwarn("ESP8266 not found, will retry...")
+                ids = ', '.join('%04x:%04x' % i for i in ESP8266_USB_IDS)
+                rospy.logerr_throttle(60.0, f"No DHT22 board found (no serial adapter with USB id {ids}); set "
+                                            f"~port (DHT22_PORT). Retrying every {self.retry_interval:.0f} s")
                 return False
         
         try:
@@ -102,8 +102,17 @@ class DHT22Node:
             rospy.loginfo(f"Connected to {port} @ {self.baudrate} baud")
             return True
         except serial.SerialException as e:
-            rospy.logerr(f"Failed to open {port}: {e}")
+            rospy.logerr_throttle(60.0, f"Failed to open {port}: {e}. Retrying every {self.retry_interval:.0f} s")
             return False
+
+    def disconnect(self):
+        """Close the port (also after an error, so it is not left open)."""
+        if self.serial is not None:
+            try:
+                self.serial.close()
+            except Exception as e:
+                rospy.logwarn(f"Closing {self.serial.port}: {e}")
+            self.serial = None
     
     def run(self):
         """Main loop: read serial data and publish."""
@@ -136,16 +145,15 @@ class DHT22Node:
                         rospy.logdebug(f"T={data[0]:.1f}°C, H={data[1]:.1f}%")
                         
             except serial.SerialException as e:
-                rospy.logerr(f"Serial error: {e}")
-                self.serial = None
+                rospy.logerr(f"Serial error: {e}; closing the port and reconnecting")
+                self.disconnect()
                 rospy.sleep(self.retry_interval)
             except Exception as e:
                 rospy.logerr(f"Unexpected error: {e}")
             
             rate.sleep()
         
-        if self.serial and self.serial.is_open:
-            self.serial.close()
+        self.disconnect()
 
 
 if __name__ == '__main__':

@@ -220,7 +220,7 @@ static bool logTriggerConfiguration()
  *
  * @param result receives the grab result
  * @param timeout_ms RetrieveResult timeout; 1000 ms covers the longest
- *        exposure (130 ms auto exposure cap) plus the paced transfer (~70 ms)
+ *        exposure (100 ms auto exposure cap) plus the paced transfer (~70 ms)
  * @param timeout_handling throw or return on timeout
  * @param pc_trigger receives the host time right before the trigger
  * @return true if a result was retrieved (check GrabSucceeded())

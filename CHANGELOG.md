@@ -7,6 +7,7 @@ Versioning note: semantic versioning. Minor releases mark visible feature jumps;
 ## [1.0.1](https://github.com/enheragu/multispectral_acquire/tree/v1.0.1) - 2026-11-30
 - Bugfix: after a calibration session, the next normal session still stored raw .npy pixels and frames between the paired ones, under a `mult_` name: settings of the previous launch survived. Each capture now starts from clean settings, and a check flags a normal session with calibration files.
 - Feature: `npy_to_png.py` converts the .npy pixels of a session (calibration mode) to the PNG of normal mode, losslessly.
+- Docs: checked against the code (LiDAR image sizes and calibration data rate of the Husky's OS-1-128, gain ceiling, how to read pre-0.9.0 point clouds) and limited to the current design.
 
 ## [1.0.0](https://github.com/enheragu/multispectral_acquire/tree/v1.0.0) - 2026-11-30
 - Feature: calibration mode for the camera-LiDAR calibration, as on HITOS: the whole LiDAR cloud and images instead of the camera crop, also the frames between the paired ones at a capped rate, pixels stored raw (.npy) to spare the CPU, and sessions named `calib_`. It can be switched on from the web manager (a mode file the capture service reads at start; normal mode again after a reboot).

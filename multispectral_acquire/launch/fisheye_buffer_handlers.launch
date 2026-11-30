@@ -61,7 +61,7 @@
     <param name="recording_control_topic" value="$(arg recording_control_topic)"/>
     <param name="frame_record_topic" value="$(arg frame_record_topic)"/>
     <!-- The Basler stamp is the exposure START and the auto exposure goes up to
-         130 ms: pair the rear frame at its own mid-exposure, like the master -->
+         100 ms: pair the rear frame at its own mid-exposure, like the master -->
     <param name="sample_exposure_centre" value="true"/>
     <!-- 4 Hz: the closest rear frame is always within 125 ms of the target -->
     <param name="max_time_diff" value="0.15"/>

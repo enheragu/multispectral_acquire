@@ -1,6 +1,6 @@
 # Session services
 
-`launch/session_services.launch` starts the session-level nodes of one capture rig. Include it **inside** the rig group (`ns="Multispectral"` or `ns="Fisheye"`). When they fail they respawn, and they never stop the capture.
+`launch/session_services.launch` starts the session-level nodes of one capture rig. Include it **inside** the rig group (`ns="Multispectral"` or `ns="Fisheye"`). The nodes respawn when they fail and never stop the capture. Design notes: [docs/session_services.md](docs/session_services.md).
 
 | Node | Script | Purpose |
 |------|--------|---------|
@@ -8,7 +8,7 @@
 | `/<rig>/session_metadata` | `scripts/session_metadata_node.py` | session metadata files in the session folder; software and device versions on `~software` |
 | `/<rig>/storage_monitor` | `scripts/storage_monitor_node.py` | dataset disk health topics |
 
-Launch arguments: `output_path` (session folder, required), `recording_control_topic`, `camera_time_domain_topics` (YAML list, relative to the rig namespace), `dataset_root` (required: the rig launch passes its `dataset_output_path`), `mount_point`, `ouster_enabled`, `ouster_ptp_url`, `software_packages` (YAML list of ROS packages), `test_utils_path`, `gnss_receiver` (YAML dict, static, see below), `probe_period`, `low_space_gb`, `min_free_gb`. The defaults are those of the Multispectral rig.
+Launch arguments: `output_path` (session folder, required), `recording_control_topic`, `camera_time_domain_topics` (YAML list, relative to the rig namespace), `dataset_root` (required: the rig launch passes its `dataset_output_path`), `mount_point`, `ouster_enabled`, `ouster_ptp_url`, `software_packages` (YAML list of ROS packages), `test_utils_path`, `gnss_receiver` (YAML dict, static, see below), `calibration_mode` and `calibration` (capture mode and its settings, written into `session_info.yaml`), `probe_period`, `low_space_gb`, `min_free_gb`. The defaults are those of the Multispectral rig.
 
 ## Recording switch contract
 
@@ -17,7 +17,7 @@ Launch arguments: `output_path` (session folder, required), `recording_control_t
 - **Only `/<rig>/recording_control` publishes it.** Clients (camera GUIs, web manager, shell functions, acceptance and shutdown scripts) change it through the service `/<rig>/recording_control/set_recording` (`std_srvs/SetBool`): `data: true` starts recording, `data: false` stops it. The response has `success` and a `message` such as `recording ON (was OFF)` or `recording already OFF`; `success: false` means the state did not change. Requests are applied in the order they arrive, so the last one wins.
 - **Never publish on the topic.** A ROS1 subscriber that connects later receives the latched value of every publisher, in connection order rather than publication order. With a second latched publisher, a process that starts or respawns during a session can therefore take a stale state. The node logs an ERROR naming any other publisher of the topic. It does not fight it: its own state stays as it was.
 - Clients that show the state subscribe to the topic. It is latched, so the current state arrives on connect, and every change arrives as a new message.
-- Every change is logged as INFO with the caller's node name, e.g. `[recording_control] recording ON (was OFF), requested by /multispectral_gui`. A request that changes nothing is logged too (`recording already ON, requested by ...`).
+- Every change is logged as INFO with the caller's node name, e.g. `[recording_control] recording ON (was OFF), requested by /Multispectral/multispectral_acquire_gui`. A request that changes nothing is logged too (`recording already ON, requested by ...`).
 - Every launch of the rig (a new session) starts with recording OFF. The state is kept in the parameter `/<rig>/recording_control/recording`, written before each publish. roslaunch does not set launch parameters again when it respawns a node, so a respawned `recording_control` publishes the same state and nothing that follows the switch sees a change.
 
 ```bash
@@ -70,7 +70,7 @@ Written into `~output_path` atomically (temp file in the same folder, fsync, ren
 | `session_info.yaml` | every recording OFF→ON (first ON included), one entry appended to `recordings` | first line `toolchain` (that of the latest recording, see below), then `capture_mode` (`normal` or `calibration`; in calibration mode `calibration`: the settings of `multispectral_launch.launch`, see [docs/dataset.md](docs/dataset.md#calibration-mode)); per entry: `index`, `start_wall_time`/`start_unix`, `previous_state` (`null` = first message the node got), `clock` (`clock_state.sh` output, `/run/husky_time_state`, `ntp_synchronized`, `chrony_tracking`), `ptp` (latest `phc2sys` line per NIC from `journalctl -u ptp_phc2sys`: offset/servo state/freq/delay; PTP unit states), `ouster_ptp` (`port_state`, `gm_present`, `master_offset`, ... and the raw reply of `/api/v1/time/ptp`), `camera_time_domains`, `tf_static` and `ouster_metadata` status, `storage`, `toolchain`, `software` (`packages`, `sdks`), `devices`, `launch` (roslaunch command line and its `name:=value` arguments, `rosdistro`, `run_id`), `rosparam` (dump of the rig namespace), `errors` |
 | `tf_static.yaml` | every ON, and on OFF if new static transforms arrived | `status` (`ok` / `no_transforms_received`), `transforms`: `parent`, `child`, `translation`, `rotation`, `stamp`, `publisher`. All latched `/tf_static` publishers merged, one entry per child frame |
 | `ouster_metadata.json` | every ON (and on OFF if it was missing) | the string returned by the ouster-ros service `/ouster/get_metadata` (`ouster_ros/GetMetadata`), unchanged. If the service is down: the driver's own metadata file (`~metadata` of `/ouster/os_node`, else `<sensor_hostname up to the last dot>-metadata.json` in `ROS_HOME`). Source and sha256 are recorded in `session_info.yaml` |
-| `session_summary.yaml` | every ON→OFF (after up to `~summary_max_wait` = 10 s for the folder to settle) and on clean shutdown (`final: true`) | `recording_intervals` (start/end wall time, `duration_s`, `end_reason`: `recording_off`, `node_shutdown`, or `unknown` when the node died while recording; `duration_s` comes from the monotonic clock, so a step of the wall clock during a recording does not change it, except for an interval that started before a respawn of the node), `end_wall_time`, `total_recording_s`, `totals` (files, bytes, GiB, zero-byte files, hidden/temp files), and per subfolder: files, bytes, `zero_byte_files` (+ examples), `extensions`, `frames` (`count`, `first`, `last` index, `incomplete` frames lacking a file most frames have), `intermediates` (calibration mode: number of `<frame>_<n>` files), `storage`; first line `toolchain` (latest known) |
+| `session_summary.yaml` | every ON→OFF (after up to `~summary_max_wait` = 10 s for the folder to settle) and on clean shutdown (`final: true`) | `recording_intervals` (start/end wall time, `duration_s`, `end_reason`: `recording_off`, `node_shutdown`, or `unknown (session_metadata stopped while recording)` when the node died while recording; `duration_s` comes from the monotonic clock, so a step of the wall clock during a recording does not change it, except for an interval that started before a respawn of the node), `end_wall_time`, `total_recording_s`, `totals` (files, bytes, GiB, zero-byte files, hidden/temp files), and per subfolder: files, bytes, `zero_byte_files` (+ examples), `extensions`, `frames` (`count`, `first`, `last` index, `incomplete` frames lacking a file most frames have), `intermediates` (calibration mode: number of `<frame>_<n>` files), `storage`; first line `toolchain` (latest known) |
 
 The metadata node does not create the dataset root: on an unmounted disk it creates nothing at all on the root filesystem.
 
@@ -87,7 +87,7 @@ The metadata node collects the same for the whole toolchain:
 
 `toolchain` is one line: each checkout once (a package from a checkout and commit already listed is left out), the SDK versions, then `<model> FW <firmware>` per device, e.g.
 
-    multispectral_acquire 1.0.0 (v1.0.0) | husky_manager 1.0.0 (v1.0.0) | nmea_navsat_driver 0.6.1 (a796a4d) | ouster_ros 0.10.0 (e4bd020) | robot_localization 2.7.4 | test_utils 1.0.0 (d489af0) | pylon 7.4.0.38864 | spinnaker 3.1.0.79 | Basler acA1600-60gc FW … | Flir A68 FW … | Ouster OS-1-64 FW v2.1.2 | Harxon TS100 FW V003.01.21
+    multispectral_acquire 1.0.1 (v1.0.1) | husky_manager 1.0.2 (v1.0.2) | nmea_navsat_driver 1.0.0 (v1.0.0) | ouster_ros 0.5.2 (e4bd020) | robot_localization 2.7.4 | test_utils 1.0.1 (v1.0.1) | pylon 7.4.0.38864 | spinnaker 3.1.0.79 | Basler acA1600-60gc FW … | Flir A68 FW … | Ouster OS-1-128 FW v2.1.2 | Harxon TS100 FW V003.01.21
 
 `software` and `devices` are recorded in every recording entry, not once per session: a session can last hours, nodes respawn (a respawned node runs the code that is checked out at that moment) and the checkout can change between recordings. The top-level `toolchain` is that of the latest entry.
 
@@ -108,7 +108,7 @@ The metadata node collects the same for the whole toolchain:
   "devices": {
     "<camera node name>": {"model": "Basler acA1600-60gc", "serial": "…", "firmware": "…",
                            "sdk": "pylon 7.4.0.38864", "source": "/Multispectral/visible_camera/device"},
-    "ouster": {"model": "Ouster OS-1-64", "serial": "…", "firmware": "v2.1.2", "part_number": "…",
+    "ouster": {"model": "Ouster OS-1-128", "serial": "…", "firmware": "v2.1.2", "part_number": "…",
                "source": "ouster metadata (/ouster/get_metadata)"},
     "gnss": {"model": "Harxon TS100", "serial": null, "firmware": "V003.01.21", "hardware": "TS108PRO-V1R0",
              "source": "static: ~gnss_receiver launch parameter"}

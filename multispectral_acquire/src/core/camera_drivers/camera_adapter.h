@@ -118,7 +118,7 @@ extern CameraOptions camera_options;
  *   Basler @450, 8192 B: period 146.3 us, gap 80.47 us = 10059 ticks @125 MHz, frame 68.9 ms
  *   FLIR   @250, 1500 B: period 49.22 us, gap 36.91 us, frame 10.3 ms (31 % of 33 ms)
  *   FLIR   @250, 8192 B: period 263.4 us, gap 197.5 us, frame 10.0 ms
- * A 1 Hz Basler frame (<= 130 ms exposure + ~70 ms transfer) still completes
+ * A 1 Hz Basler frame (<= 100 ms exposure + ~70 ms transfer) still completes
  * far inside its 1 s period and the 1 s RetrieveResult timeout.
  */
 namespace gige {

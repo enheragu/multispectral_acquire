@@ -4,15 +4,15 @@ Why the session-level nodes of a rig (`recording_control`, `session_metadata`, `
 
 ## One owner of the recording switch
 
-Each rig has its own latched switch, `/Multispectral/recording_enabled` and `/Fisheye/recording_enabled`. The two rigs run side by side, and every buffer handler and GUI used to follow the hard-coded `/Multispectral/recording_enabled`, so starting one rig's recording also started the other's.
+Each rig has its own latched switch, `/Multispectral/recording_enabled` and `/Fisheye/recording_enabled`: the two rigs run side by side, and starting one rig's recording must not start the other's.
 
-A single topic per rig was not enough. A ROS1 subscriber that connects late receives the latched value of *every* publisher of the topic, in connection order rather than publication order. With the camera GUI and the web manager both latching the switch, a process started mid-session (a respawned handler, a restarted capture) could end up on a stale state. The camera GUI also used to publish `false` when it stopped, i.e. restarting a GUI was meant to stop a capture in progress; it only failed to because rospy happened to close the publishers first.
+A topic per rig is not enough on its own. A ROS1 subscriber that connects late receives the latched value of *every* publisher of the topic, in connection order rather than publication order. With several clients (camera GUI, web manager, scripts) latching the switch, a process started mid-session (a respawned handler, a restarted capture) could end up on a stale state.
 
 Design:
 - `recording_control` is the only publisher of `/<rig>/recording_enabled`. Clients call `/<rig>/recording_control/set_recording` (`std_srvs/SetBool`); requests are applied in arrival order and logged with the caller's node name, so every change in a session can be traced to who asked for it.
 - The state lives in the parameter `~recording`, written *before* each publish: a node that dies right after a request comes back with the requested state. roslaunch sets launch parameters only at launch start, so every launch (a new session) starts with recording off, and a respawned node (delay 1 s) republishes the state its predecessor had; nothing that follows the switch sees a change.
 - Another publisher on the topic is reported as an ERROR naming it, once and then at most every 60 s. The node does not act on its messages and keeps its own state.
-- The camera GUIs and the web manager call the service; none of them publishes the topic any more (the GUI used to publish `false` when it stopped).
+- The camera GUIs, the web manager, the shell functions and the scripts of test_utils call the service; none of them publishes the topic, and stopping a GUI does not change the recording state.
 
 `test/session_services/test_recording_control.py` reproduces the race with two latched publishers and shows that late subscribers get exactly the last requested state from the owner, also across a respawn; the launch test checks a real roslaunch respawn.
 
@@ -25,14 +25,14 @@ Per-frame files cannot carry what is needed to interpret a whole session: the st
 - **Never blocks or stops the capture.** The ROS callbacks only queue events; subprocesses, HTTP requests, service calls and folder scans run in one worker thread. A failure is a WARN and an entry in the file's `errors`, never an exception. The node respawns (delay 5 s) like the other session services.
 - **Never writes to the wrong disk.** Files are written only if a real filesystem (not an autofs stub) is mounted read-write on `~mount_point` (read from `/proc/self/mountinfo`) and the dataset root exists; the node never creates the root. Otherwise the write is deferred and retried every 5 s. All writes are atomic (temp file, fsync, rename, folder fsync).
 - **Durations from the monotonic clock.** `duration_s` of a recording interval is measured with `CLOCK_MONOTONIC`, so a step of the wall clock during the recording (chrony, GNSS time arriving late) does not make it wrong or negative; only an interval started before a respawn of the node falls back to the wall-clock difference.
-- **Respawn continues the session.** A new process reads the existing `session_info.yaml` and `session_summary.yaml`, appends to them, and marks an interval cut by its predecessor's death with `end_reason: unknown`. An unreadable `session_info.yaml` is moved aside (`.corrupt-<time>`) rather than overwritten.
+- **Respawn continues the session.** A new process reads the existing `session_info.yaml` and `session_summary.yaml`, appends to them, and marks an interval cut by its predecessor's death with `end_reason: unknown (session_metadata stopped while recording)`. An unreadable `session_info.yaml` is moved aside (`.corrupt-<time>`) rather than overwritten.
 - **Ouster metadata verbatim.** `ouster_metadata.json` is the string returned by the ouster-ros service `/ouster/get_metadata`, unchanged. If the Python service module is not installed, the service type is built from the same definition (identical md5). If the service is down, the file the driver wrote itself is copied. Source and sha256 go into `session_info.yaml`.
 - **Static transforms merged.** Every latched `/tf_static` publisher contributes; entries are keyed by child frame (in tf2 a frame has one parent) and the latest message wins.
-- **git as root.** The services run as root while the checkouts belong to the user, and the installed git (Ubuntu 2.25.1) refuses such "dubious ownership" repositories. git therefore runs as the checkout's owner (`runuser`) with `GIT_OPTIONAL_LOCKS=0`, so it never writes a root-owned index into the repository; if git cannot run, HEAD is read from the `.git` files.
+- **git as another user.** When the node runs as root (a root launch) while the checkouts belong to the user, the installed git (Ubuntu 2.25.1) refuses such "dubious ownership" repositories. git therefore runs as the checkout's owner (`runuser`) with `GIT_OPTIONAL_LOCKS=0`, so it never writes a root-owned index into the repository; if git cannot run, HEAD is read from the `.git` files. The capture units of test_utils run as the user, so this is the fallback, not the normal path.
 
 ## Storage monitor
 
-A missing data disk does not look like an error to a writer: the mount point stays as a plain folder of the root filesystem (or an autofs stub), and files written there silently fill `/`. Only the mount table plus a real write tell a usable disk from that. `storage_monitor` probes every 5 s, in this order:
+A missing data disk does not look like an error to a writer: the mount point stays as a plain folder of the root filesystem (or an autofs stub), and files written there fill `/` without a word. Only the mount table plus a real write tell a usable disk from that. `storage_monitor` probes every 5 s, in this order:
 1. a real filesystem is mounted on `~mount_point` (nothing, or only an autofs stub: `NO_DISK`);
 2. `~dataset_root` lies below it, on the same filesystem (else `ERROR`);
 3. the mount is not read-only (`READ_ONLY`, e.g. ext4 `errors=remount-ro` after disk errors);
@@ -50,7 +50,7 @@ One launch file per rig, included inside the rig group (`ns="Multispectral"` or 
 
 ## Software and device versions
 
-`session_info.yaml` used to record the git state of fixed paths (the checkouts in the user's home). That was wrong whenever the capture ran from another workspace: an overlay recorded one commit while running other code. Versions are now taken from what actually runs:
+Versions are taken from what actually runs, not from fixed checkout paths: a capture can run from an overlay workspace, and the git state of the checkouts in the user's home would then name code that is not running.
 - **Packages as ROS resolves them.** `multispectral_acquire.version_info` looks a package up like roslaunch does (rospkg, first match in `ROS_PACKAGE_PATH`, symlinks resolved), reads `package.xml` and the git state of the checkout containing it. A package installed from apt has version and path only. test_utils is not a ROS package and is found by path, with the version from its `VERSION` file.
 - **`git describe` without `--dirty`.** `--dirty` refreshes and rewrites `.git/index`; the dirty state comes from `git status` with `GIT_OPTIONAL_LOCKS=0` instead, so nothing is written into the repository. Nothing in the helper raises: unknown values are `null` and `error` says why.
 - **Every node logs its version line at start-up** (`<package> <version> (<describe>, <branch>)`; Python through `version_info`, C++ through the header-only `src/ros_utils/package_version.h`), so a log excerpt says which code produced it. The DHT22 node (package `temperature_driver`) keeps running when the helper cannot be imported: the measurement must not stop for a log line, which then says `version unknown`.

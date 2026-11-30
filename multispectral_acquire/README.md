@@ -2,12 +2,12 @@
 
 Generic ROS package for synchronized multi-sensor data acquisition: camera drivers, timestamp calibration, buffer-based synchronization and disk storage.
 
-The package is **hardware-agnostic** — any combination of cameras and sensors can be configured via launch files. Two example configurations are provided:
+The package is **hardware-agnostic**: any combination of cameras and sensors can be configured through launch files. Two example configurations are provided:
 
-| Configuration | Main | Followers | LIDAR pipeline |
+| Configuration | Master | Followers | LiDAR pipeline |
 |---|---|---|---|
-| **Multispectral** | Basler RGB (1 Hz) | FLIR LWIR (PTP), Ouster (cropped), GNSS, odom, DHT22 | 2-stage: sync → FOV crop → store |
-| **Fisheye** | Basler frontal (1 Hz) | Basler rear (4 Hz), Ouster (raw), GNSS, odom | Direct: sync → store |
+| **Multispectral** | Basler RGB (1 Hz) | FLIR LWIR (PTP), Ouster (cropped), GNSS, odometry, IMUs, DHT22 | Two stages: sync → FOV crop → store |
+| **Fisheye** | Basler frontal (1 Hz) | Basler rear (4 Hz), Ouster (whole cloud), GNSS, odometry, IMUs | Direct: sync → store |
 
 ## Driver Architecture (two-layer design)
 
@@ -18,7 +18,7 @@ src/
 ├── camera_handler_node.cpp          ← ROS1 thin layer (pub/sub, timers, params)
 ├── image_crop_node.cpp
 ├── pointcloud_crop_node.cpp
-├── core/                            ← Layer 1 — NO ROS dependencies
+├── core/                            ← Layer 1: no ROS dependencies
 │   ├── camera_drivers/
 │   │   ├── camera_adapter.h/.cpp    ← Abstract base + free-function API
 │   │   ├── basler_adapter.cpp       ← Pylon SDK implementation
@@ -40,9 +40,9 @@ src/
 
 **Key design decisions:**
 
-- **Compile-time vendor selection** — CMake links exactly one of `basler_adapter.cpp`, `flir_adapter.cpp`, or `dummy_adapter.cpp` per executable. Each provides the same free-function set (`initCamera()`, `acquireImage()`, `beginAcquisition()`, etc.). The Basler and FLIR handlers are built only where their SDK is installed; everything else builds anywhere.
-- **`Logger` abstraction** — `core/utils/logging_utils.h` defines a pure-virtual `Logger` class. The ROS layer injects a `RosLogger` via `CameraAdapter::setLogger()`; the adapter functions send their errors and warnings through it (`adapterLog()`), so they reach `/rosout` at their level. The core never includes any ROS header.
-- **`ImageMetadata` bridge** — a plain C++ struct that carries timestamps, exposure, gain, etc. It has a `ROSTimeNowCallback` slot so the ROS layer can inject `ros::Time::now()` without the core depending on ROS.
+- **Compile-time vendor selection**: CMake links exactly one of `basler_adapter.cpp`, `flir_adapter.cpp`, or `dummy_adapter.cpp` per executable. Each provides the same free-function set (`initCamera()`, `acquireImage()`, `beginAcquisition()`, etc.). The Basler and FLIR handlers are built only where their SDK is installed; everything else builds anywhere.
+- **`Logger` abstraction**: `core/utils/logging_utils.h` defines a pure-virtual `Logger` class. The ROS layer injects a `RosLogger` via `CameraAdapter::setLogger()`; the adapter functions send their errors and warnings through it (`adapterLog()`), so they reach `/rosout` at their level. The core never includes any ROS header.
+- **`ImageMetadata` bridge**: a plain C++ struct that carries timestamps, exposure, gain, etc. It has a `ROSTimeNowCallback` slot so the ROS layer can inject `ros::Time::now()` without the core depending on ROS.
 - **`CameraHandlerNode`** inherits `CameraAdapter` and adds only ROS plumbing: parameter reads, `image_transport` publishers, a `ros::Timer` callback that calls `grabImage()` and publishes.
 
 **Migration path (ROS1 → ROS2):** only `camera_handler_node.cpp` and `ros_logger.h` need to be rewritten. The entire `core/` layer remains unchanged.
@@ -64,7 +64,7 @@ Each driver publishes `ImageWithMetadata` (`image` + `metadata` with hardware ti
 | Executable | Purpose |
 |------------|---------|
 | `pointcloud_crop_node` | Crops 3D point cloud by configurable FOV (angular or pixel-based) |
-| `image_crop_node` | Crops LIDAR 2D images (range, reflec, signal, nearir) by FOV |
+| `image_crop_node` | Crops the LiDAR 2D images (range, reflec, signal, nearir) by FOV |
 
 ### Python nodes and tools
 
@@ -74,8 +74,9 @@ Each driver publishes `ImageWithMetadata` (`image` + `metadata` with hardware ti
 | `recording_control_node.py` | The rig's recording switch: only publisher of `/<rig>/recording_enabled`, service `~set_recording` ([README_session_services.md](README_session_services.md)) |
 | `session_metadata_node.py` | Session files (`session_info.yaml`, `session_summary.yaml`, `tf_static.yaml`, `ouster_metadata.json`) and the software/device versions ([README_session_services.md](README_session_services.md)) |
 | `storage_monitor_node.py` | Dataset disk health, `disk_writable` gate of the buffer handlers ([README_session_services.md](README_session_services.md)) |
-| `cleanup_stale_nodes.py` | Removes stale ROS master registrations of a namespace before a launch |
+| `cleanup_stale_nodes.py` | Run before each capture launch: removes stale ROS master registrations under the rig namespace and deletes the rig's parameters of the previous launch (the GUI's are kept), so no setting of one launch leaks into the next ([docs/dataset.md](docs/dataset.md#session-folder)) |
 | `launch_with_timestamp.sh` | `launch_with_timestamp.sh multispectral\|fisheye [name:=value ...]`: starts a rig in a new session folder named after the start time (never reused, `_CLOCK-INVALID` when the clock is not trustworthy; `calib_` instead of `mult_` with `calibration_mode:=true`, or with `HUSKY_CALIB=1` in the [capture mode file](docs/dataset.md#calibration-mode) the web manager writes) |
+| `npy_to_png.py` | `npy_to_png.py <session> [--delete-npy] [--jobs N] [--dry-run]`: converts the `.npy` pixels of a calibration session to the PNG of normal mode, losslessly (each PNG is read back and compared before a `.npy` is deleted); needs numpy and OpenCV, not ROS ([docs/dataset.md](docs/dataset.md#calibration-mode)) |
 
 ### Python Buffer Handler
 
@@ -89,7 +90,7 @@ Modes:
 
 - **Target** of a master frame = master `header.stamp` (exposure start) + master `exposure_time` / 2, for every follower.
 - **Bounded wait**: the pairing is decided once the follower buffer holds a sample at or after the target (samples arrive in time order, so nothing later can be closer), at the latest `~max_wait_sec` after the master frame arrived. The closest sample is paired if `|sample time - target| <= window`, otherwise the frame gets no file of that follower (the reason is logged, throttled with counts).
-- A sample is paired by its stamp, except: a camera follower whose stamp is its exposure start can be paired at its own mid-exposure (`~sample_exposure_centre`, used for the Fisheye rear Basler), `~sample_time_offset_sec` adds a constant, and LiDAR clouds use the scan-centre offset (below). The LWIR is paired by its stamp (the A68 reports no real exposure).
+- A sample is paired by its stamp, except: a camera follower whose stamp is its exposure start can be paired at its own mid-exposure (`~sample_exposure_centre`, used for the Fisheye rear Basler), `~sample_time_offset_sec` adds a constant, and LiDAR clouds use the scan-center offset (below). The LWIR is paired by its stamp (the A68 reports no real exposure).
 - The follower buffer keeps `~buffer_window_sec` (3 s) of samples by arrival time, at least the last two, at most `~buffer_max_size`.
 - **Frames are complete or absent.** The master handler (the camera every file is named after) decides which frames belong to the recording: for every master frame it publishes on `~frame_record` (`std_msgs/String`, JSON `{img_name, stamp_ns, recorded, reason}`) whether it wrote it (recording on when the frame arrived, disk writable, files written). Every other storing handler has `~frame_record_topic` (`buffer_visible/frame_record`, Fisheye `buffer_frontal/frame_record`) and writes a frame's files iff the master wrote that frame. So it does not matter in which order the recording switch reaches the processes. The master decides only after writing, so a slow disk delays the decision: when it accepts a frame it announces it at once on `~frame_queued` (JSON `{img_name, stamp_ns}`), and the files of an announced frame wait for the decision up to `~frame_record_queued_wait_sec` (300 s), those of a frame the master never announced (master not running) `~frame_record_wait_sec` (5 s); at most `~frame_record_max_waiting` (150) frames wait. Without a decision in time the handler writes nothing for that frame. The IMU and NMEA CSV logs (not frames) follow each handler's own switch.
 - Every 60 s each follower logs how many frames it paired and the median/max `|delta|`.
@@ -102,7 +103,7 @@ Samples are paired by `header.stamp` while it is plausible, i.e. within `~stamp_
 
 One handler pairs all five Ouster products (cloud, range/reflec/signal/nearir images) as one unit, so every stored `lidar_*` file of a frame comes from the same scan:
 - products are grouped into scans by `header.stamp` (the driver stamps them all with the scan start);
-- scan pairing time = scan stamp + scan-centre offset: `(t_min + t_max) / 2` of the cloud's per-point `t` over the returns inside the camera crop box (the box the crop nodes cut, from the same `fov_*` parameters), i.e. when the sweep crossed the camera FOV; images use their scan's cloud offset;
+- scan pairing time = scan stamp + scan-center offset: `(t_min + t_max) / 2` of the cloud's per-point `t` over the returns inside the camera crop box (the box the crop nodes cut, from the same `fov_*` parameters), i.e. when the sweep crossed the camera FOV; images use their scan's cloud offset;
 - the chosen scan's products are republished on `ouster/*_sync` (frame_id = master img_name), crop nodes cut them, `buffer_*_store` stores them with the provenance of `buffer_ouster_sync/sync_info`. A product still missing `~scan_complete_wait_sec` after the scan's first product is left out (`products_missing`), never taken from another scan. A crop box on the scan seam is reported once.
 - window 0.06 s with valid stamps (scan times are 100 ms apart), 0.3 s in arrival mode.
 
@@ -145,7 +146,7 @@ The Fisheye rig pairs its full cloud with the generic handler and `~lidar_scan_o
                  'itemsize': y['point_step']})
   pts = np.fromfile('0000012.bin', dtype=dt).reshape(y['height'], y['width'])   # pts['t'], pts['range'], ...
   ```
-  (`pointcloud_dtype()` in `buffer_handler_node.py` does the same.) Older sessions stored float32 rows of `read_points` instead ([docs/dataset.md](docs/dataset.md#point-clouds)).
+  (`pointcloud_dtype()` in `buffer_handler_node.py` does the same.) Sessions recorded before version 0.9.0 stored float32 rows of `read_points` instead ([docs/dataset.md](docs/dataset.md#point-clouds)).
 - **GNSS** (`sensor_msgs/NavSatFix`): `fix_valid: true` and the position when `status >= 0` and latitude/longitude are finite; otherwise `fix_valid: false` with header, status and `sync` only (no NaN position fields). With `~time_reference_topic` (`/time_reference`, `sensor_msgs/TimeReference`) the closest sample is stored as `gnss_time: {utc_ns, host_ns, host_minus_gnss_ns, source, sample_minus_fix_ns}`; with `~fix_quality_topic` (any message; the launch files pass `/gnss/fix_quality`, `''` = off) as `fix_quality`.
 - **CSV logger** (`handler_type: csv_log`): every message of `~data_topic` received while recording in `<output_path>/<~csv_name>`: `header_stamp_ns, arrival_ns, time_source` and the message fields flattened (lists as JSON). Used for the raw NMEA sentences (`buffer_nmea`: `/gnss/nmea_sentence`, `nmea_msgs/Sentence` -> `gnss_nmea/sentences.csv`). If `~message_type` is not installed it logs a WARN and idles.
 - **IMU** (`handler_type: imu`, `imu_um7/`, `imu_ouster/`): per-frame yaml of the closest sample plus `samples.csv` with every sample received while recording (`header_stamp_ns, arrival_ns, time_source, seq`, orientation, angular velocity, linear acceleration, the three covariances). Appended across recording stretches of a session (rows only between start and stop), flushed every second, fsynced and closed when recording stops, when the disk becomes not writable and on shutdown. When the disk is writable again during a recording, the log carries on in the same file (`Resuming <file>`).
@@ -173,7 +174,7 @@ $$t_{sync} = t_{camera} + \frac{t_{exposure}}{2}$$
 
 ### PTP Mode (preferred)
 
-When a camera supports IEEE 1588 PTP and a PTP grandmaster is running on the network, the camera's hardware clock is synchronized directly. Timestamps are in the same time domain as the PC — no software correction needed.
+When a camera supports IEEE 1588 PTP and a PTP grandmaster is running on the network, the camera's hardware clock is synchronized directly. Timestamps are then in the time domain of the host, with no software correction.
 
 **Lock verification (FLIR)**: PTP stamps are used only with evidence that they are right. `initCamera()` requires `ptpServoStatus=Locked` (polled up to 20 s); then `beginAcquisition()` takes the median of the frame latency `host receive time - camera stamp` over 15 frames: in [-20, 250] ms the camera clock is UTC, in the same window after adding 37 s it is TAI (−37 s applied), otherwise the driver uses the software calibration. The decision is logged as `TIME DOMAIN = <domain>: <reason>`. During acquisition the median is re-checked every 30 frames; two failed windows in a row switch to software calibration (`TIME DOMAIN CHANGE: ...`). Details and measurements: [docs/camera_drivers.md](docs/camera_drivers.md#flir-ptp-only-with-a-verified-lock).
 
@@ -201,11 +202,11 @@ The host side (chrony with GNSS time, `phc2sys` pushing the host clock to the NI
 
 | Launch | Description |
 |--------|-------------|
-| `multispectral_launch.launch` | Multispectral rig: cameras + LIDAR crop + buffer handlers + session services; the only place the LiDAR crop (`fov_*`) and the calibration mode settings are set |
-| `multispectral_buffer_handlers.launch` | All buffer handler instances (included by main launch) |
-| `multispectral_lidar_crop.launch` | LIDAR FOV crop nodes (included by main launch, not in calibration mode) |
+| `multispectral_launch.launch` | Multispectral rig: cameras + LiDAR crop + buffer handlers + session services; the only place the LiDAR crop (`fov_*`) and the calibration mode settings are set |
+| `multispectral_buffer_handlers.launch` | All buffer handler instances (included by the main launch) |
+| `multispectral_lidar_crop.launch` | LiDAR FOV crop nodes (included by the main launch, not in calibration mode) |
 | `fisheye_launch.launch` | Fisheye rig: cameras + buffer handlers + session services |
-| `fisheye_buffer_handlers.launch` | Buffer handlers for fisheye setup |
+| `fisheye_buffer_handlers.launch` | Buffer handlers of the Fisheye rig (included by its launch) |
 | `session_services.launch` | recording_control, session_metadata and storage_monitor of one rig (included by both rig launches, [README_session_services.md](README_session_services.md)) |
 
 `scripts/launch_with_timestamp.sh multispectral|fisheye` starts a rig in a new session folder (what the systemd units run).
@@ -240,11 +241,11 @@ The host side (chrony with GNSS time, `phc2sys` pushing the host clock to the NI
 
 ### GigE stream tuning
 
-The Basler and the FLIR share one 1 GbE port (`enp1s0`) through a switch. The Basler stream is paced with the inter-packet delay (≤ 450 Mbit/s) so that its 3.84 MB burst no longer saturates the link while FLIR frames arrive; the FLIR can be paced too (`lwir_gev_max_throughput_mbps`, e.g. 250) but was clean unpaced in the acceptance run. The arithmetic is in `src/core/camera_drivers/camera_adapter.h` (namespace `gige`), the reasoning and measurements in [docs/camera_drivers.md](docs/camera_drivers.md#gige-stream-pacing). At start-up each driver logs the effective `Stream channel: GevSCPSPacketSize=… GevSCPD=… -> peak … Mbit/s … ms per frame`, and every 60 s (and on shutdown) a `[STREAM-STATS]` line with the SDK packet/frame loss counters.
+The Basler and the FLIR share one 1 GbE port (`enp1s0`) through a switch. The Basler stream is paced with the inter-packet delay (≤ 450 Mbit/s) so that its 3.84 MB burst does not saturate the link while FLIR frames arrive; the FLIR can be paced too (`lwir_gev_max_throughput_mbps`, for example 250), but unpaced it had no incomplete frame in the acceptance run. The arithmetic is in `src/core/camera_drivers/camera_adapter.h` (namespace `gige`), the reasoning and measurements in [docs/camera_drivers.md](docs/camera_drivers.md#gige-stream-pacing). At start-up each driver logs the effective `Stream channel: GevSCPSPacketSize=… GevSCPD=… -> peak … Mbit/s … ms per frame`, and every 60 s (and on shutdown) a `[STREAM-STATS]` line with the SDK packet/frame loss counters.
 
 ### Camera self-recovery
 
-The camera nodes are `respawn="true"` (Basler `respawn_delay` 15 s, FLIR 10 s; both longer than the cameras' heartbeat timeouts of 10 s / 3 s) instead of `required="true"`, so a camera failure no longer stops the whole capture. A node exits with code 1 when camera init fails (enumeration/open/calibration retries exhausted) or after `~max_consecutive_errors` frames in a row could not be published (launch: 10 for the visible camera, 30 for the LWIR camera; with broken frames that is 10 s / ~1 s, if the camera stops sending each attempt waits for the 1 s grab timeout), and roslaunch restarts it.
+The camera nodes are `respawn="true"` (Basler `respawn_delay` 15 s, FLIR 10 s; both longer than the cameras' heartbeat timeouts of 10 s / 3 s) instead of `required="true"`, so a camera failure does not stop the whole capture. A node exits with code 1 when camera init fails (enumeration/open/calibration retries exhausted) or after `~max_consecutive_errors` frames in a row could not be published (launch: 10 for the visible camera, 30 for the LWIR camera; with broken frames that is 10 s / ~1 s, if the camera stops sending each attempt waits for the 1 s grab timeout), and roslaunch restarts it.
 
 `img_name` numbering survives a respawn: the launch file sets `~next_img_index` to 0 when the session starts, the node keeps the parameter ahead of the indices it hands out (blocks of ~1 s of frames) and a respawned process continues from there. roslaunch does not re-apply launch params on respawn, so files of the same session are never overwritten; a respawn may leave a gap of up to one block in the numbering.
 
@@ -258,7 +259,7 @@ Every buffer handler and LiDAR crop node is `respawn="true"` with `respawn_delay
 
 ### Phase-aligned trigger (visible camera)
 
-With `~trigger_align_period` > 0 (s) the camera node no longer triggers from a free `ros::Timer`; it plans every trigger so that the frame's published mid-exposure (`header.stamp` + `exposure_time`/2, the pairing target of all followers) lands on `k * period + ~trigger_align_phase` of the host wall clock: trigger = target − expected exposure/2 − latency, where the expected exposure is the previous frame's and the latency (stamp − host time of the trigger call) is learned online (EMA with outlier gate). A frame after a large auto-exposure jump is off by half the change; an overrun skips to the next grid point; a wall clock step re-synchronises the grid. Every 60 s it logs `[TRIGGER-ALIGN] last 60 s: N frames, mid-exposure phase error median …, max |e| …`. The planner is `src/core/utils/trigger_aligner.h` (ROS-free, `test/test_trigger_aligner.cpp`). Enabled for the Multispectral visible camera (period 1/output_frame_rate, phase 0); off for the FLIR and the fisheye cameras. Relation with the LiDAR: the Ouster is phase-locked to PTP time so that its sweep crosses the centre of the camera crop at .000/.100/.200… s of UTC (test_utils `docs/time_base.md`, "Ouster phase lock"), so with phase 0 the paired scan crosses the FOV at the camera's mid-exposure; the camera code knows nothing about the Ouster. Simulation results: [docs/camera_drivers.md](docs/camera_drivers.md#phase-aligned-trigger-of-the-visible-camera).
+With `~trigger_align_period` > 0 (s) the camera node does not trigger from a free `ros::Timer`; it plans every trigger so that the frame's published mid-exposure (`header.stamp` + `exposure_time`/2, the pairing target of all followers) lands on `k * period + ~trigger_align_phase` of the host wall clock: trigger = target − expected exposure/2 − latency, where the expected exposure is the previous frame's and the latency (stamp − host time of the trigger call) is learned online (EMA with outlier gate). A frame after a large auto-exposure jump is off by half the change; an overrun skips to the next grid point; a wall clock step re-synchronizes the grid. Every 60 s it logs `[TRIGGER-ALIGN] last 60 s: N frames, mid-exposure phase error median …, max |e| …`. The planner is `src/core/utils/trigger_aligner.h` (ROS-free, `test/test_trigger_aligner.cpp`). Enabled for the Multispectral visible camera (period 1/output_frame_rate, phase 0); off for the FLIR and the fisheye cameras. Relation with the LiDAR: the Ouster is phase-locked to PTP time so that its sweep crosses the center of the camera crop at .000/.100/.200… s of UTC (test_utils `docs/time_base.md`, "Ouster phase lock"), so with phase 0 the paired scan crosses the FOV at the camera's mid-exposure; the camera code knows nothing about the Ouster. Simulation results: [docs/camera_drivers.md](docs/camera_drivers.md#phase-aligned-trigger-of-the-visible-camera).
 
 ## Messages
 
@@ -268,9 +269,9 @@ With `~trigger_align_period` > 0 (s) the camera node no longer triggers from a f
 | `ImageMetadata` | `camera_timestamp`, `exposure_time`, `half_exposure_timestamp`, `frame_counter`, `gain`, `width`, `height`, `pixel_format`, `timetag`, `img_name`, `img_pair_name`, `dataset_name` |
 | `TriggerStamp` | Trigger synchronization stamp |
 
-## Ouster LIDAR Images
+## Ouster LiDAR images
 
-The Ouster driver (`ouster_ros`, launched externally by `sensors_manager`) publishes 4 image representations per scan:
+The Ouster driver (`ouster_ros`, started by husky_manager's `sensors_manager.launch`) publishes four images per scan:
 
 | Type | Topic | Content |
 |------|-------|---------|
@@ -283,7 +284,7 @@ All are cropped by `image_crop_node` to match the cameras' FOV before storage (s
 
 ## Documentation
 
-Design notes, measurements and the reasons behind the behaviour described above:
+Design notes, measurements and the reasons behind the behavior described above:
 
 | Document | Content |
 |---|---|

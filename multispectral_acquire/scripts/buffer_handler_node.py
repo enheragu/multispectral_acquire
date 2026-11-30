@@ -733,9 +733,9 @@ class SyncHandlerBase:
         metadata.camera_timestamp). Every follower is paired to the master's
         mid-exposure, the instant the master image represents:
           target = master stamp + master exposure / 2
-        (it used to be shifted by the FOLLOWER's exposure instead, which moved the
-        target by up to ~65 ms with the Basler auto-exposure cap of 130 ms and
-        aligned LWIR/LiDAR/slow sensors with the master's exposure start)."""
+        (shifting it by the FOLLOWER's exposure instead would move the target by
+        up to ~50 ms with the Basler auto-exposure cap of 100 ms and align
+        LWIR/LiDAR/slow sensors with the master's exposure start)."""
         camera_timestamp = msg.metadata.header.stamp.to_nsec()
         exposure_time = int(msg.metadata.exposure_time)
         master_source, changed = self.master_time_source.update(camera_timestamp, arrival_ns)

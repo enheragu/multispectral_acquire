@@ -101,6 +101,7 @@ endif()
 catkin_install_python(PROGRAMS
   scripts/buffer_handler_node.py
   scripts/cleanup_stale_nodes.py
+  scripts/npy_to_png.py
   scripts/recording_control_node.py
   scripts/session_metadata_node.py
   scripts/storage_monitor_node.py

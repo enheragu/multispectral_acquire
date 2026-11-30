@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Remove stale ROS master registrations under the given namespaces.
+"""Remove stale ROS master registrations and parameters under the given namespaces.
 
 Why: the ROS1 master keeps name -> XML-RPC URI for nodes that did not shut down
 cleanly (e.g. SIGKILLed). If a new process later gets the same ephemeral port
@@ -118,7 +118,30 @@ def main(namespaces):
         print("[cleanup_stale_nodes] removed %d stale registration(s): %s" % (len(stale), ", ".join(stale)))
     else:
         print("[cleanup_stale_nodes] no stale registrations under %s" % ", ".join(namespaces))
+    clear_params(master, namespaces)
     return 0
+
+
+def clear_params(master, namespaces):
+    """Delete the parameters a previous capture launch left under the rig.
+
+    roslaunch never deletes parameters, and a launch only overwrites those it
+    sets: a parameter set by one launch (e.g. only in calibration mode) stays
+    for the next one. The GUI (<rig>/*_gui) runs from its own unit and keeps its
+    parameters."""
+    children = set()
+    for name in master.getParamNames():
+        for ns in namespaces:
+            if name.startswith(ns):
+                children.add(ns + name[len(ns):].split("/")[0])
+    gone = sorted(c for c in children if not c.endswith("_gui"))
+    for c in gone:
+        try:
+            master.deleteParam(c)
+        except Exception:
+            pass
+    if gone:
+        print("[cleanup_stale_nodes] cleared parameters of the previous launch: %s" % ", ".join(gone))
 
 
 if __name__ == "__main__":

@@ -1,7 +1,7 @@
 <?xml version="1.0"?>
 <package format="2">
   <name>multispectral_acquire_gui</name>
-  <version>1.0.0</version>
+  <version>1.0.1</version>
   <description>FLASK based GUI to handle cameras that make use of the Multispectral Drivers from multispectral_acquire package.</description>
   <maintainer email="enrique.he.ag@gmail.com">quique</maintainer>
   <license>TODO: License declaration</license>

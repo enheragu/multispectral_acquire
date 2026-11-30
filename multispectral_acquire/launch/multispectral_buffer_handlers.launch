@@ -78,6 +78,7 @@
     <param name="output_path" value="$(arg output_path)/visible"/>
     <param name="recording_control_topic" value="$(arg recording_control_topic)"/>
     <param name="store_raw" value="$(arg calib_store_raw)" if="$(arg calibration_mode)"/>
+    <param name="store_raw" value="false" unless="$(arg calibration_mode)"/>
   </node>
 
   <!-- LWIR camera buffer (synced with visible as main reference) -->
@@ -100,9 +101,11 @@
          stamp (docs/camera_drivers.md) -->
     <param name="max_time_diff_arrival" value="0.1"/>
     <param name="arrival_latency_sec" value="0.03"/>
-    <param name="calibration_mode" value="true" if="$(arg calibration_mode)"/>
+    <param name="calibration_mode" value="$(arg calibration_mode)"/>
     <param name="store_max_hz" value="$(arg calib_lwir_store_max_hz)" if="$(arg calibration_mode)"/>
+    <param name="store_max_hz" value="0.0" unless="$(arg calibration_mode)"/>
     <param name="store_raw" value="$(arg calib_store_raw)" if="$(arg calibration_mode)"/>
+    <param name="store_raw" value="false" unless="$(arg calibration_mode)"/>
     <!-- Paired by its stamp: the A68 metadata exposure_time is not a real
          exposure (frame-period fallback), so no ~sample_exposure_centre; a measured
          constant can be set with ~sample_time_offset_sec -->
@@ -147,8 +150,9 @@
     <param name="fov_h_max_deg" value="$(arg fov_h_max_deg)"/>
     <param name="fov_v_min_deg" value="$(arg fov_v_min_deg)"/>
     <param name="fov_v_max_deg" value="$(arg fov_v_max_deg)"/>
-    <param name="calibration_mode" value="true" if="$(arg calibration_mode)"/>
+    <param name="calibration_mode" value="$(arg calibration_mode)"/>
     <param name="store_max_hz" value="$(arg calib_lidar_store_max_hz)" if="$(arg calibration_mode)"/>
+    <param name="store_max_hz" value="0.0" unless="$(arg calibration_mode)"/>
   </node>
 
   <!-- ========================================================================== -->
@@ -174,6 +178,7 @@
     <param name="recording_control_topic" value="$(arg recording_control_topic)"/>
     <param name="frame_record_topic" value="$(arg frame_record_topic)"/>
     <param name="store_raw" value="$(arg calib_store_raw)" if="$(arg calibration_mode)"/>
+    <param name="store_raw" value="false" unless="$(arg calibration_mode)"/>
   </node>
 
   <!-- LIDAR Reflectivity Image cropped: store -->
@@ -189,6 +194,7 @@
     <param name="recording_control_topic" value="$(arg recording_control_topic)"/>
     <param name="frame_record_topic" value="$(arg frame_record_topic)"/>
     <param name="store_raw" value="$(arg calib_store_raw)" if="$(arg calibration_mode)"/>
+    <param name="store_raw" value="false" unless="$(arg calibration_mode)"/>
   </node>
 
   <!-- LIDAR Signal Image cropped: store -->
@@ -204,6 +210,7 @@
     <param name="recording_control_topic" value="$(arg recording_control_topic)"/>
     <param name="frame_record_topic" value="$(arg frame_record_topic)"/>
     <param name="store_raw" value="$(arg calib_store_raw)" if="$(arg calibration_mode)"/>
+    <param name="store_raw" value="false" unless="$(arg calibration_mode)"/>
   </node>
 
   <!-- LIDAR Near-IR Image cropped: store -->
@@ -219,6 +226,7 @@
     <param name="recording_control_topic" value="$(arg recording_control_topic)"/>
     <param name="frame_record_topic" value="$(arg frame_record_topic)"/>
     <param name="store_raw" value="$(arg calib_store_raw)" if="$(arg calibration_mode)"/>
+    <param name="store_raw" value="false" unless="$(arg calibration_mode)"/>
   </node>
 
   <!-- PointCloud cropped: store -->

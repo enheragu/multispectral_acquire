@@ -13,7 +13,8 @@ it also checks that each follower got the sample that is truly the best one.
 A calibration session (docs/dataset.md; --calibration, implied by its
 session_info.yaml or a calib_ folder name) is checked for its uncropped
 clouds (C11), .npy pixels, intermediate files <frame>_<n> and storage rate
-caps (C12; caps from --caps or session_info.yaml).
+caps (C12; caps from --caps or session_info.yaml). A normal session must
+hold PNG pixels and paired frames only (C13).
 
 Exit code: 0 if no check failed, 1 otherwise.
 """
@@ -378,6 +379,22 @@ def main():
     if a.calibration:
         check_calibration(rep, S, a, master_dir, set(mframes), lidar_dirs,
                           {n: m['target'] for n, m in master.items()})
+    else:
+        # a normal session stores PNG pixels and paired frames only: .npy files or
+        # <frame>_<n> intermediates mean calibration settings leaked into it
+        # (2026-11-30: parameters of a calibration launch survived the next one)
+        npy, inter = [], []
+        for folder in sorted(os.listdir(S)):
+            d = os.path.join(S, folder)
+            if not os.path.isdir(d):
+                continue
+            for f in os.listdir(d):
+                if f.endswith('.npy'):
+                    npy.append('%s/%s' % (folder, f))
+                elif re.match(r'^\d+_\d+\.yaml$', f):
+                    inter.append('%s/%s' % (folder, f))
+        rep.check('C13', not npy and not inter, 'normal session: %d .npy files, %d intermediate frames%s'
+                  % (len(npy), len(inter), (' e.g. %s' % (npy + inter)[:3]) if npy or inter else ' (PNG and paired frames only)'))
 
     # ------------------------------------------------------------ C7 slow sensors
     # Bound on |delta|: half the largest gap between two samples of the sensor

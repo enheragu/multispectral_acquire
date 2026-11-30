@@ -75,7 +75,7 @@ Each driver publishes `ImageWithMetadata` (`image` + `metadata` with hardware ti
 | `session_metadata_node.py` | Session files (`session_info.yaml`, `session_summary.yaml`, `tf_static.yaml`, `ouster_metadata.json`) and the software/device versions ([README_session_services.md](README_session_services.md)) |
 | `storage_monitor_node.py` | Dataset disk health, `disk_writable` gate of the buffer handlers ([README_session_services.md](README_session_services.md)) |
 | `cleanup_stale_nodes.py` | Removes stale ROS master registrations of a namespace before a launch |
-| `launch_with_timestamp.sh` | `launch_with_timestamp.sh multispectral\|fisheye [name:=value ...]`: starts a rig in a new session folder named after the start time (never reused, `_CLOCK-INVALID` when the clock is not trustworthy; `calib_` instead of `mult_` with `calibration_mode:=true`) |
+| `launch_with_timestamp.sh` | `launch_with_timestamp.sh multispectral\|fisheye [name:=value ...]`: starts a rig in a new session folder named after the start time (never reused, `_CLOCK-INVALID` when the clock is not trustworthy; `calib_` instead of `mult_` with `calibration_mode:=true`, or with `HUSKY_CALIB=1` in the [capture mode file](docs/dataset.md#calibration-mode) the web manager writes) |
 
 ### Python Buffer Handler
 

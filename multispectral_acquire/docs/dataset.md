@@ -121,7 +121,11 @@ Synthetic check: a per-frame yaml for every visible frame with |delta| ≤ 24 ms
 
 ## Calibration mode
 
-`launch_with_timestamp.sh multispectral calibration_mode:=true` records a session for the LiDAR/camera calibration, as HITOS does. What it changes, and why:
+`launch_with_timestamp.sh multispectral calibration_mode:=true` records a session for the LiDAR/camera calibration, as HITOS does.
+
+**From the web manager** (header button *Mode*, with recording off): it writes the capture mode file and restarts `multispectral_cameras.service` if it is running, which starts `launch_with_timestamp.sh multispectral` with no arguments. The script reads the file (path `$HUSKY_CAPTURE_MODE_FILE`, default `/tmp/husky_capture_mode.env`, emptied at boot so the robot always starts in normal mode): `HUSKY_CALIB=1` adds `calibration_mode:=true`, `HUSKY_CALIB_VISIBLE_HZ=<0.5..5>` adds `output_frame_rate:=<Hz>`. The file is parsed, never sourced: other lines and invalid values are ignored (an invalid `HUSKY_CALIB` means normal mode), and arguments on the command line win (`calibration_mode:=false` forces normal mode). The chosen mode is the `Capture mode:` line of the unit's log.
+
+What calibration mode changes, and why:
 
 - **Folder `calib_<date>`** instead of `mult_<date>`, so calibration and dataset sessions never mix; never reused (`_2`, ...) and `_CLOCK-INVALID` as for `mult_`. `session_info.yaml` starts with `capture_mode: calibration` and the settings used (`calibration`: `lidar_crop`, `visible_hz`, `lidar_store_max_hz`, `lwir_store_max_hz`, `pixels`); other sessions say `capture_mode: normal`.
 - **Whole LiDAR.** The crop nodes are not launched; the store handlers take the uncropped `ouster/*_sync` and write the whole cloud (the same lossless `.bin` + yaml as normal mode) and the whole range, reflectivity, signal and near-IR images, so a target outside the camera crop is in the data too. The camera GUI's LiDAR preview shows them uncropped.
